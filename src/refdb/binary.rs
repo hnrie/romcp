@@ -147,7 +147,12 @@ impl ParsedRefDb {
 
         for (table_name, &row_count) in table_names.iter().zip(table_lengths.iter()) {
             let table_bytes = cursor.read_slice(row_count * ROW_SIZE, table_name)?;
-            let rows: Vec<&[u8]> = table_bytes.chunks_exact(ROW_SIZE).collect();
+            let rows: Vec<&[u8]> = table_bytes
+                .as_chunks::<ROW_SIZE>()
+                .0
+                .iter()
+                .map(|chunk| chunk.as_slice())
+                .collect();
 
             match table_name.as_str() {
                 "Class" => {

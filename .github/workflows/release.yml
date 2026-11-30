@@ -36,7 +36,7 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve tag and version
         id: meta
@@ -122,7 +122,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain (${{ matrix.target }})
         uses: dtolnay/rust-toolchain@stable
@@ -134,11 +134,17 @@ jobs:
         with:
           key: release-${{ matrix.target }}
 
-      - name: Install Zig & cargo-zigbuild (for static musl builds)
+      - name: Install Zig (for static musl builds)
+        if: matrix.use_zigbuild
+        uses: mlugg/setup-zig@v2
+        with:
+          cache-key: ${{ matrix.target }}
+
+      - name: Install cargo-zigbuild (for static musl builds)
         if: matrix.use_zigbuild
         uses: taiki-e/install-action@v2
         with:
-          tool: zig,cargo-zigbuild
+          tool: cargo-zigbuild
 
       - name: Install NASM on Windows (for aws-lc-sys)
         if: runner.os == 'Windows'
@@ -216,7 +222,7 @@ jobs:
           Get-ChildItem dist
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
@@ -228,7 +234,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: release-assets

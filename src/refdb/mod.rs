@@ -819,6 +819,7 @@ fn parse_search_query(raw: Option<&str>) -> ParsedQuery {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn score_candidate(
     pq: &ParsedQuery,
     kind: RefEntityKind,

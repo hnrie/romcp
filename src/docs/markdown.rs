@@ -448,12 +448,12 @@ pub fn extract_section(md: &str, target: &str) -> Option<String> {
             None
         };
 
-        if let Some(r) = rank {
-            if best_match.is_none_or(|(best_r, _)| r < best_r) {
-                best_match = Some((r, idx));
-                if r == 0 {
-                    break;
-                }
+        if let Some(r) = rank
+            && best_match.is_none_or(|(best_r, _)| r < best_r)
+        {
+            best_match = Some((r, idx));
+            if r == 0 {
+                break;
             }
         }
     }
@@ -502,14 +502,9 @@ fn matches_symbol(heading_plain: &str, target_sym: &str, target_suffix: &str) ->
     }
 
     // Match simple heading like `### Create` against `TweenService:Create`
-    if target_sym.contains(['.', ':'])
+    target_sym.contains(['.', ':'])
         && !target_suffix.is_empty()
         && trimmed.eq_ignore_ascii_case(target_suffix)
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Extracts the primary content (`<main>` or `<article>` if present) from HTML, strips
