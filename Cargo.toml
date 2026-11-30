@@ -1,0 +1,34 @@
+[package]
+name = "romcp"
+version = "0.1.0"
+edition = "2024"
+description = "Live Rust MCP server (stdio, Streamable HTTP, legacy HTTP+SSE, WebSocket, TCP, Unix socket) for Roblox Creator Docs (create.roblox.com/docs) and Roblox API Reference (robloxapi.github.io/ref)"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", features = ["ws"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+futures = "0.3.34"
+htmd = "0.7.0"
+http = "1.5.0"
+moka = { version = "0.12.16", features = ["future"] }
+regex = "1.13.2"
+reqwest = { version = "0.13.5", features = ["json", "gzip", "brotli"] }
+rmcp = { version = "3.12.0", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+roxmltree = "0.21"
+schemars = "1.2.3"
+scraper = { version = "0.29.0", default-features = false, features = ["errors"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std", "net", "signal", "time", "sync"] }
+tokio-util = "0.7.20"
+tower-http = { version = "0.6.11", features = ["cors"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std", "io-util", "net", "process", "time"] }
+tokio-tungstenite = "0.30.0"
