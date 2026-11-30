@@ -21,6 +21,17 @@ All 15 tools are read-only, idempotent, and expose structured JSON output schema
 
 All HTTP modes (`streamable-http`, `sse`, `ws`, `http`) also expose `GET /health`, returning JSON with the active mode and enabled endpoint paths, and support graceful shutdown on `SIGINT`/`SIGTERM`.
 
+## Prebuilt Binaries (GitHub Releases)
+
+Cross-platform release archives and `SHA256SUMS.txt` checksums are built and published automatically on tagged releases (`v*`) via [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+- Linux glibc (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) — `.tar.gz`
+- Linux static musl (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) — `.tar.gz`
+- macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) — `.tar.gz`
+- Windows (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`) — `.zip`
+
+Download from https://github.com/hnrie/romcp/releases and verify with `sha256sum -c SHA256SUMS.txt`.
+
 ## Build & Run
 
 Requires a Rust toolchain supporting Rust Edition 2024 (`rustc` 1.85+).
