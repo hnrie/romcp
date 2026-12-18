@@ -23,7 +23,9 @@ use crate::docs::{
 use crate::error::{AppError, AppResult};
 use crate::http::{AllowedSource, LiveHttpClient, validate_allowed_url};
 use crate::refdb::binary::ParsedRefDb;
-use crate::refdb::types::{RefDbStats, RefEntityKind};
+use crate::refdb::types::{
+    RefCallbackInfo, RefDbStats, RefEntityKind, RefEventInfo, RefFunctionInfo, RefPropertyInfo,
+};
 use crate::refdb::{
     RefClassDetail, RefClient, RefEnumDetail, RefHierarchyOutput, RefSearchOutput, RefSearchQuery,
     RefTypeUsageOutput, RefUpdatesOutput,
@@ -34,9 +36,9 @@ const DEFAULT_FETCH_URL_CHARS: usize = 20_000;
 const RESOURCE_DOCS_MAX_CHARS: usize = 200_000;
 
 const SERVER_INSTRUCTIONS: &str = "\
-Live MCP server for Roblox development combining two authoritative live sources:
+Live MCP server for Roblox development combining two sources:
 1. Official Roblox Creator Docs (https://create.roblox.com/docs) — guides, Luau tutorials, Open Cloud API docs, Engine API pages, latest features, and deprecation tables.
-2. Roblox API Reference (https://robloxapi.github.io/ref) — complete structured Engine API database (/ref/search.db, 17,000+ classes, members, enums, types, security/thread-safety metadata, inheritance, and engine update changelogs).
+2. Community-maintained Roblox API Reference (https://robloxapi.github.io/ref) — complete structured Engine API database (/ref/search.db, 17,000+ classes, members, enums, types, security/thread-safety metadata, inheritance, and engine update changelogs).
 
 Tool selection guide:
 - Start with `roblox_lookup` for any symbol, class, member, enum, datatype, or Luau library (e.g. `Humanoid`, `BasePart.AssemblyLinearVelocity`, `TweenService:Create`, `Enum.Material`, `Vector3`, `task.spawn`). It queries both sources concurrently.
@@ -96,6 +98,8 @@ pub struct RobloxLookupInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RobloxLookupOutput {
     pub query: String,
+    /// Most specific confirmed target, or `search` for fallback results. A class or enum
+    /// result for a qualified query identifies the parent only; see `notes` for details.
     pub resolved_as: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ref_class: Option<RefClassDetail>,
@@ -344,8 +348,9 @@ fn parse_lookup_symbol(raw: &str) -> ParsedSymbol<'_> {
         return ParsedSymbol::Topic(trimmed);
     }
 
-    if trimmed.len() > 5 && trimmed[..5].eq_ignore_ascii_case("enum.") {
-        let rest = &trimmed[5..];
+    if let Some((prefix, rest)) = trimmed.split_once('.')
+        && prefix.eq_ignore_ascii_case("enum")
+    {
         if let Some((enum_name, item_name)) = rest.split_once(['.', ':'])
             && !enum_name.is_empty()
             && !item_name.is_empty()
@@ -421,11 +426,58 @@ fn canonical_type_name(db: Option<&Arc<ParsedRefDb>>, name: &str) -> Option<Stri
         .map(|&idx| db.types[idx].name.clone())
 }
 
-fn has_direct_members(detail: &RefClassDetail) -> bool {
-    !detail.properties.is_empty()
-        || !detail.functions.is_empty()
-        || !detail.events.is_empty()
-        || !detail.callbacks.is_empty()
+// ref_get_class deliberately uses a substring filter. roblox_lookup names one
+// member, so prune the returned candidates to exact names before resolving it.
+fn retain_named_members(
+    name: &str,
+    properties: &mut Vec<RefPropertyInfo>,
+    functions: &mut Vec<RefFunctionInfo>,
+    events: &mut Vec<RefEventInfo>,
+    callbacks: &mut Vec<RefCallbackInfo>,
+) -> bool {
+    properties.retain(|m| m.name.eq_ignore_ascii_case(name));
+    functions.retain(|m| m.name.eq_ignore_ascii_case(name));
+    events.retain(|m| m.name.eq_ignore_ascii_case(name));
+    callbacks.retain(|m| m.name.eq_ignore_ascii_case(name));
+    !(properties.is_empty() && functions.is_empty() && events.is_empty() && callbacks.is_empty())
+}
+
+fn select_class_member(
+    detail: &mut RefClassDetail,
+    name: &str,
+    include_inherited: Option<bool>,
+) -> bool {
+    let direct = retain_named_members(
+        name,
+        &mut detail.properties,
+        &mut detail.functions,
+        &mut detail.events,
+        &mut detail.callbacks,
+    );
+    if include_inherited == Some(false) || (direct && include_inherited.is_none()) {
+        detail.inherited.clear();
+    } else {
+        detail.inherited.retain_mut(|group| {
+            retain_named_members(
+                name,
+                &mut group.properties,
+                &mut group.functions,
+                &mut group.events,
+                &mut group.callbacks,
+            )
+        });
+    }
+    if let Some(html) = &mut detail.html_docs {
+        html.member_docs
+            .retain(|m| m.member_name.eq_ignore_ascii_case(name));
+    }
+    direct || !detail.inherited.is_empty()
+}
+
+// get_page returns the full parent page when a section is absent. Content
+// from that fallback is useful context, but is not evidence of a member.
+fn matched_docs_section(page: &DocsPageOutput) -> bool {
+    page.section_matched.is_some()
 }
 
 // =============================================================================
@@ -457,18 +509,22 @@ impl RomcpServer {
         let max_docs_chars = input.max_docs_chars.unwrap_or(DEFAULT_LOOKUP_DOCS_CHARS);
         let mut notes = Vec::new();
 
-        let db = match self.refdb.get_db(false).await {
-            Ok(db) => Some(db),
-            Err(err) => {
-                notes.push(format!(
-                    "Could not load /ref/search.db ({err}); continuing with Creator Docs."
-                ));
-                None
-            }
-        };
-
         let parsed = parse_lookup_symbol(symbol);
         debug!(%symbol, ?parsed, "roblox_lookup");
+        // A topic goes straight to cross-source search. Don't wait for (and,
+        // if it fails, retry) the same database before starting Creator Docs.
+        let db = match parsed {
+            ParsedSymbol::Topic(_) => None,
+            _ => match self.refdb.get_db(false).await {
+                Ok(db) => Some(db),
+                Err(err) => {
+                    notes.push(format!(
+                        "Could not load /ref/search.db ({err}); continuing with Creator Docs."
+                    ));
+                    None
+                }
+            },
+        };
 
         match parsed {
             ParsedSymbol::Enum { name, item } => {
@@ -487,7 +543,8 @@ impl RomcpServer {
             }
             ParsedSymbol::Qualified { primary, secondary } => {
                 if let Some(class_name) = canonical_class_name(db.as_ref(), primary) {
-                    let req_inherited = input.include_inherited.unwrap_or(false);
+                    // The default includes an ancestor only when no direct match exists.
+                    let req_inherited = input.include_inherited.unwrap_or(true);
                     let docs_params = DocsPageParams {
                         path_or_url: format!("reference/engine/classes/{class_name}"),
                         section: Some(secondary.to_string()),
@@ -516,26 +573,17 @@ impl RomcpServer {
                         }
                     };
 
+                    let ref_matched = ref_class.as_mut().is_some_and(|detail| {
+                        select_class_member(detail, secondary, input.include_inherited)
+                    });
                     if input.include_inherited.is_none()
-                        && let Some(ref detail) = ref_class
-                        && !has_direct_members(detail)
-                        && let Ok(with_inherited) = self
-                            .refdb
-                            .get_class(
-                                &class_name,
-                                true,
-                                Some(secondary),
-                                include_ref_html_docs,
-                                false,
-                                false,
-                            )
-                            .await
-                        && !with_inherited.inherited.is_empty()
+                        && ref_class
+                            .as_ref()
+                            .is_some_and(|detail| !detail.inherited.is_empty())
                     {
                         notes.push(format!(
                             "Member '{secondary}' is inherited on '{class_name}'; included matching inherited members."
                         ));
-                        ref_class = Some(with_inherited);
                     }
 
                     let docs_page = match docs_res {
@@ -546,9 +594,19 @@ impl RomcpServer {
                         }
                     };
 
+                    let resolved_as = if ref_matched
+                        || docs_page.as_ref().is_some_and(matched_docs_section)
+                    {
+                        "class_member"
+                    } else {
+                        notes.push(format!(
+                            "Resolved class '{class_name}', but could not confirm member '{secondary}'."
+                        ));
+                        "class"
+                    };
                     return Ok(Json(RobloxLookupOutput {
                         query: symbol.to_string(),
-                        resolved_as: "class_member".to_string(),
+                        resolved_as: resolved_as.to_string(),
                         ref_class,
                         ref_enum: None,
                         ref_type_usage: None,
@@ -615,7 +673,7 @@ impl RomcpServer {
                     None => None,
                 };
 
-                if let Ok(page) = dt_res {
+                if let Some(page) = dt_res.ok().filter(matched_docs_section) {
                     return Ok(Json(RobloxLookupOutput {
                         query: symbol.to_string(),
                         resolved_as: "datatype_member".to_string(),
@@ -629,7 +687,7 @@ impl RomcpServer {
                     }));
                 }
 
-                if let Ok(page) = lib_res {
+                if let Some(page) = lib_res.ok().filter(matched_docs_section) {
                     return Ok(Json(RobloxLookupOutput {
                         query: symbol.to_string(),
                         resolved_as: "library_member".to_string(),
@@ -645,7 +703,7 @@ impl RomcpServer {
 
                 // Fallback to concurrent search across both sources.
                 notes.push(format!(
-                    "No exact class, enum, datatype, or library page matched '{symbol}'; returning cross-source search results."
+                    "Could not confirm a matching class member, enum item, datatype section, or library section for '{symbol}'; returning cross-source search results."
                 ));
                 let (ref_search, docs_search) = self.fallback_search(symbol, &mut notes).await;
                 Ok(Json(RobloxLookupOutput {
@@ -779,7 +837,10 @@ impl RomcpServer {
 
                 // Unknown single symbol: try Luau library page + concurrent searches in both sources.
                 let lib_params = DocsPageParams {
-                    path_or_url: format!("reference/engine/libraries/{}", name.to_ascii_lowercase()),
+                    path_or_url: format!(
+                        "reference/engine/libraries/{}",
+                        name.to_ascii_lowercase()
+                    ),
                     section: None,
                     offset: Some(0),
                     max_chars: Some(max_docs_chars),
@@ -1274,8 +1335,8 @@ impl RomcpServer {
         max_docs_chars: usize,
         mut notes: Vec<String>,
     ) -> RobloxLookupOutput {
-        let enum_name = canonical_enum_name(db, raw_enum_name)
-            .unwrap_or_else(|| raw_enum_name.to_string());
+        let enum_name =
+            canonical_enum_name(db, raw_enum_name).unwrap_or_else(|| raw_enum_name.to_string());
 
         let docs_params = DocsPageParams {
             path_or_url: format!("reference/engine/enums/{enum_name}"),
@@ -1291,6 +1352,7 @@ impl RomcpServer {
             self.docs.get_page(docs_params),
         );
 
+        let mut ref_item_matched = false;
         let ref_enum = match ref_res {
             Ok(detail) => {
                 if let Some(wanted_item) = item_name {
@@ -1299,12 +1361,15 @@ impl RomcpServer {
                         .iter()
                         .find(|it| it.item.name.eq_ignore_ascii_case(wanted_item))
                     {
-                        Some(found) => notes.push(format!(
-                            "Matched Enum.{}.{} = {}",
-                            detail.r#enum.name, found.item.name, found.item.value
-                        )),
+                        Some(found) => {
+                            ref_item_matched = true;
+                            notes.push(format!(
+                                "Matched Enum.{}.{} = {}",
+                                detail.r#enum.name, found.item.name, found.item.value
+                            ));
+                        }
                         None => notes.push(format!(
-                            "Enum item '{wanted_item}' was not found on Enum.{}.",
+                            "Enum item '{wanted_item}' was not found in the reference metadata for Enum.{}.",
                             detail.r#enum.name
                         )),
                     }
@@ -1326,8 +1391,7 @@ impl RomcpServer {
         };
 
         if ref_enum.is_none() && docs_page.is_none() {
-            let (ref_search, docs_search) =
-                self.fallback_search(original_query, &mut notes).await;
+            let (ref_search, docs_search) = self.fallback_search(original_query, &mut notes).await;
             return RobloxLookupOutput {
                 query: original_query.to_string(),
                 resolved_as: "search".to_string(),
@@ -1341,10 +1405,17 @@ impl RomcpServer {
             };
         }
 
-        let resolved_as = if item_name.is_some() {
-            "enum_item"
-        } else {
-            "enum"
+        let resolved_as = match item_name {
+            Some(_) if ref_item_matched || docs_page.as_ref().is_some_and(matched_docs_section) => {
+                "enum_item"
+            }
+            Some(item) => {
+                notes.push(format!(
+                    "Resolved enum '{enum_name}', but could not confirm item '{item}'."
+                ));
+                "enum"
+            }
+            None => "enum",
         };
 
         RobloxLookupOutput {
@@ -1376,7 +1447,8 @@ impl RomcpServer {
             ..Default::default()
         };
 
-        let (ref_res, docs_res) = tokio::join!(self.refdb.search(ref_req), self.docs.search(docs_req));
+        let (ref_res, docs_res) =
+            tokio::join!(self.refdb.search(ref_req), self.docs.search(docs_req));
 
         let ref_search = match ref_res {
             Ok(res) => Some(res),
@@ -1670,6 +1742,115 @@ mod tests {
             parse_lookup_symbol("remote events"),
             ParsedSymbol::Topic("remote events")
         );
+    }
+
+    #[test]
+    fn handles_non_ascii_symbols_and_mixed_case_enum_prefixes() {
+        assert_eq!(parse_lookup_symbol("Đường"), ParsedSymbol::Single("Đường"));
+        assert_eq!(
+            parse_lookup_symbol("Đường.Đi"),
+            ParsedSymbol::Qualified {
+                primary: "Đường",
+                secondary: "Đi"
+            }
+        );
+        assert_eq!(
+            parse_lookup_symbol(" vật liệu "),
+            ParsedSymbol::Topic("vật liệu")
+        );
+        assert_eq!(
+            parse_lookup_symbol(" eNuM.Material.Plastic "),
+            ParsedSymbol::Enum {
+                name: "Material",
+                item: Some("Plastic")
+            }
+        );
+    }
+
+    fn event(name: &str) -> RefEventInfo {
+        RefEventInfo {
+            class_name: "Example".into(),
+            name: name.into(),
+            removed: false,
+            tags: vec![],
+            parameters: vec![],
+            security: None,
+            thread_safety: None,
+            ref_url: String::new(),
+        }
+    }
+
+    fn class_members(direct: &str, ancestor: &str) -> RefClassDetail {
+        use crate::refdb::{InheritedMembersGroup, types::RefClassInfo};
+        RefClassDetail {
+            class: RefClassInfo {
+                name: "Example".into(),
+                removed: false,
+                tags: vec![],
+                memory_category: None,
+                superclasses: vec!["Parent".into()],
+                subclasses: vec![],
+                member_count: 1,
+                ref_url: String::new(),
+                docs_url: String::new(),
+            },
+            properties: vec![],
+            functions: vec![],
+            events: vec![event(direct)],
+            callbacks: vec![],
+            inherited: vec![InheritedMembersGroup {
+                class_name: "Parent".into(),
+                properties: vec![],
+                functions: vec![],
+                events: vec![event(ancestor)],
+                callbacks: vec![],
+            }],
+            html_docs: None,
+        }
+    }
+
+    #[test]
+    fn parent_docs_page_alone_is_not_a_member_match() {
+        let mut page = DocsPageOutput {
+            path: "reference/engine/libraries/task".into(),
+            url: String::new(),
+            md_url: String::new(),
+            source_format: "markdown".into(),
+            frontmatter: Default::default(),
+            section_matched: None,
+            headings: vec![],
+            content: "Summary mentions spawn.".into(),
+            offset: 0,
+            total_chars: 23,
+            truncated: false,
+        };
+        assert!(!matched_docs_section(&page));
+        page.section_matched = Some("spawn".into());
+        assert!(matched_docs_section(&page));
+    }
+
+    #[test]
+    fn qualified_member_uses_exact_matches_before_applying_inheritance_policy() {
+        let mut detail = class_members("TouchEnded", "Touch");
+        assert!(select_class_member(&mut detail, "touch", None));
+        assert!(detail.events.is_empty());
+        assert_eq!(detail.inherited[0].events[0].name, "Touch");
+
+        let mut detail = class_members("TouchEnded", "Touch");
+        assert!(!select_class_member(&mut detail, "Touch", Some(false)));
+        assert!(detail.inherited.is_empty());
+        assert!(detail.events.is_empty());
+
+        for (include_inherited, expected_groups) in [(None, 0), (Some(true), 1)] {
+            let mut detail = class_members("Touch", "Touch");
+            assert!(select_class_member(&mut detail, "Touch", include_inherited));
+            assert_eq!(detail.events.len(), 1);
+            assert_eq!(detail.inherited.len(), expected_groups);
+        }
+
+        let mut detail = class_members("TouchEnded", "Touched");
+        assert!(!select_class_member(&mut detail, "Touch", None));
+        assert!(detail.inherited.is_empty());
     }
 
     #[test]
