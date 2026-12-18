@@ -1,6 +1,6 @@
 [package]
 name = "romcp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Live Rust MCP server (stdio, Streamable HTTP, legacy HTTP+SSE, WebSocket, TCP, Unix socket) for Roblox Creator Docs (create.roblox.com/docs) and Roblox API Reference (robloxapi.github.io/ref)"
 
