@@ -143,6 +143,10 @@ fn normalize_origin(raw: &str) -> Option<String> {
 
 fn validate_config(config: &mut TransportConfig) -> Result<(), String> {
     let mode = config.mode;
+    #[cfg(unix)]
+    if mode == TransportMode::Unix && config.socket_path.as_os_str().is_empty() {
+        return Err("--socket: expected a non-empty Unix socket path".to_owned());
+    }
     if !(mode.enables_streamable_http() || mode.enables_sse() || mode.enables_ws()) {
         return Ok(());
     }
@@ -284,6 +288,19 @@ mod tests {
         }
         cfg.mode = TransportMode::Ws;
         cfg.mcp_path = "/".into();
+        validate_config(&mut cfg).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn requires_a_socket_path_for_unix_only() {
+        let mut cfg = TransportConfig {
+            mode: TransportMode::Unix,
+            socket_path: PathBuf::new(),
+            ..Default::default()
+        };
+        assert!(validate_config(&mut cfg).unwrap_err().contains("--socket"));
+        cfg.mode = TransportMode::Stdio;
         validate_config(&mut cfg).unwrap();
     }
 

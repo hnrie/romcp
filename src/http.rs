@@ -36,6 +36,18 @@ impl CachedResponse {
         self.fetched_at.elapsed() < self.ttl
     }
 
+    fn revalidate(&mut self, resp: &Response, ttl: Duration) {
+        // On a 304, replace validators that were sent and retain omitted ones.
+        if let Some(value) = header_value(resp, ETAG) {
+            self.etag = Some(value);
+        }
+        if let Some(value) = header_value(resp, LAST_MODIFIED) {
+            self.last_modified = Some(value);
+        }
+        self.fetched_at = Instant::now();
+        self.ttl = ttl;
+    }
+
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
@@ -139,14 +151,7 @@ impl LiveHttpClient {
             && let Some(mut entry) = existing
         {
             debug!(%url, "cache revalidated (304 Not Modified)");
-            if let Some(value) = header_value(&resp, ETAG) {
-                entry.etag = Some(value);
-            }
-            if let Some(value) = header_value(&resp, LAST_MODIFIED) {
-                entry.last_modified = Some(value);
-            }
-            entry.fetched_at = Instant::now();
-            entry.ttl = ttl;
+            entry.revalidate(&resp, ttl);
             self.cache.insert(url.to_string(), entry.clone()).await;
             return Ok(entry);
         }
@@ -251,7 +256,9 @@ async fn error_preview(mut response: Response) -> String {
             break;
         };
         bytes.extend_from_slice(&chunk[..chunk.len().min(BYTES - bytes.len())]);
-        if bytes.len() >= CHARS && String::from_utf8_lossy(&bytes).chars().count() >= CHARS {
+        // A chunk may split the last character. Wait for one more scalar
+        // before returning early so a partial UTF-8 sequence never replaces it.
+        if bytes.len() > CHARS && String::from_utf8_lossy(&bytes).chars().nth(CHARS).is_some() {
             break;
         }
     }
@@ -391,6 +398,29 @@ mod tests {
         assert_eq!(error_preview(response.into()).await, "denied");
         let response = http::Response::builder().status(503).body("").unwrap();
         assert_eq!(error_preview(response.into()).await, "Service Unavailable");
+    }
+
+    #[tokio::test]
+    async fn revalidation_updates_validators_without_replacing_the_body() {
+        let http = LiveHttpClient::new().unwrap();
+        let url = "fixture:etag";
+        http.seed_text(url, "text/plain", "unchanged").await;
+        let mut entry = http.cache.get(url).await.unwrap();
+        entry.etag = Some("old".into());
+        entry.last_modified = Some("Mon, 01 Jun 2026 00:00:00 GMT".into());
+        let response = http::Response::builder()
+            .status(304)
+            .header(ETAG, "new")
+            .body("")
+            .unwrap();
+        entry.revalidate(&response.into(), Duration::from_secs(90));
+        assert_eq!(entry.etag.as_deref(), Some("new"));
+        assert_eq!(
+            entry.last_modified.as_deref(),
+            Some("Mon, 01 Jun 2026 00:00:00 GMT")
+        );
+        assert_eq!(entry.ttl, Duration::from_secs(90));
+        assert_eq!(entry.text(), "unchanged");
     }
 
     #[tokio::test]
