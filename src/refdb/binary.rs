@@ -8,6 +8,7 @@ use crate::refdb::types::{
 };
 
 const ROW_SIZE: usize = 23;
+type Row = [u8; ROW_SIZE];
 const U8_SENTINEL: u8 = 0xFF;
 const U16_SENTINEL: u16 = 0xFFFF;
 const U32_SENTINEL: u32 = 0xFFFF_FFFF;
@@ -147,20 +148,16 @@ impl ParsedRefDb {
 
         for (table_name, &row_count) in table_names.iter().zip(table_lengths.iter()) {
             let table_bytes = cursor.read_slice(row_count * ROW_SIZE, table_name)?;
-            let rows: Vec<&[u8]> = table_bytes
-                .as_chunks::<ROW_SIZE>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-                .collect();
+            // read_slice consumed an exact multiple of ROW_SIZE; borrow the rows in place.
+            let (rows, _) = table_bytes.as_chunks::<ROW_SIZE>();
 
             match table_name.as_str() {
                 "Class" => {
-                    parse_classes(&rows, &strings, &raw_tags, &mut classes, &mut class_index)?;
+                    parse_classes(rows, &strings, &raw_tags, &mut classes, &mut class_index)?;
                 }
                 "Property" => {
                     parse_properties(
-                        &rows,
+                        rows,
                         &strings,
                         &raw_tags,
                         &raw_secs,
@@ -172,7 +169,7 @@ impl ParsedRefDb {
                 }
                 "Function" => {
                     parse_functions(
-                        &rows,
+                        rows,
                         &strings,
                         &raw_tags,
                         &raw_secs,
@@ -184,7 +181,7 @@ impl ParsedRefDb {
                 }
                 "Event" => {
                     parse_events(
-                        &rows,
+                        rows,
                         &strings,
                         &raw_tags,
                         &raw_secs,
@@ -196,7 +193,7 @@ impl ParsedRefDb {
                 }
                 "Callback" => {
                     parse_callbacks(
-                        &rows,
+                        rows,
                         &strings,
                         &raw_tags,
                         &raw_secs,
@@ -207,11 +204,11 @@ impl ParsedRefDb {
                     )?;
                 }
                 "Enum" => {
-                    parse_enums(&rows, &strings, &raw_tags, &mut enums, &mut enum_index)?;
+                    parse_enums(rows, &strings, &raw_tags, &mut enums, &mut enum_index)?;
                 }
                 "EnumItem" => {
                     parse_enum_items(
-                        &rows,
+                        rows,
                         &strings,
                         &raw_tags,
                         &mut enum_items,
@@ -220,7 +217,7 @@ impl ParsedRefDb {
                 }
                 "Type" => {
                     parse_types(
-                        &rows,
+                        rows,
                         &strings,
                         &raw_tags,
                         &raw_cats,
@@ -303,10 +300,9 @@ impl<'a> ByteCursor<'a> {
     }
 
     fn read_slice(&mut self, len: usize, label: &str) -> AppResult<&'a [u8]> {
-        let end = self
-            .pos
-            .checked_add(len)
-            .ok_or_else(|| AppError::parse("search.db", format!("offset overflow reading {label}")))?;
+        let end = self.pos.checked_add(len).ok_or_else(|| {
+            AppError::parse("search.db", format!("offset overflow reading {label}"))
+        })?;
         if end > self.bytes.len() {
             return Err(AppError::parse(
                 "search.db",
@@ -415,11 +411,7 @@ fn decode_nibble(table: &[String], nibble: u8) -> Option<String> {
         return None;
     }
     let s = table.get(nibble as usize)?;
-    if s.is_empty() {
-        None
-    } else {
-        Some(s.clone())
-    }
+    if s.is_empty() { None } else { Some(s.clone()) }
 }
 
 fn decode_flags(flags: u32, raw_tags: &[String]) -> (bool, Vec<String>) {
@@ -437,7 +429,7 @@ fn decode_flags(flags: u32, raw_tags: &[String]) -> (bool, Vec<String>) {
 }
 
 fn parse_classes(
-    rows: &[&[u8]],
+    rows: &[Row],
     strings: &[String],
     raw_tags: &[String],
     out: &mut Vec<RefClassInfo>,
@@ -445,7 +437,7 @@ fn parse_classes(
 ) -> AppResult<()> {
     let mut i = 0;
     while i < rows.len() {
-        let row = rows[i];
+        let row = &rows[i];
         if is_continuation(row) {
             i += 1;
             continue;
@@ -460,8 +452,8 @@ fn parse_classes(
         let mut subclasses: Vec<String> = Vec::new();
 
         i += 1;
-        while i < rows.len() && is_continuation(rows[i]) {
-            let sub = rows[i];
+        while i < rows.len() && is_continuation(&rows[i]) {
+            let sub = &rows[i];
             let sup_idx = row_u16(sub, 15);
             if sup_idx != U16_SENTINEL
                 && let Some(sup_name) = decode_str_opt(sup_idx, strings, "Class.SUPERCLASS")?
@@ -514,7 +506,7 @@ fn parse_classes(
 
 #[allow(clippy::too_many_arguments)]
 fn parse_properties(
-    rows: &[&[u8]],
+    rows: &[Row],
     strings: &[String],
     raw_tags: &[String],
     raw_secs: &[String],
@@ -525,7 +517,7 @@ fn parse_properties(
 ) -> AppResult<()> {
     let mut i = 0;
     while i < rows.len() {
-        let row = rows[i];
+        let row = &rows[i];
         if is_continuation(row) {
             i += 1;
             continue;
@@ -573,7 +565,7 @@ fn parse_properties(
         });
 
         i += 1;
-        while i < rows.len() && is_continuation(rows[i]) {
+        while i < rows.len() && is_continuation(&rows[i]) {
             i += 1;
         }
     }
@@ -627,7 +619,7 @@ fn parse_return_and_param_subrow(
 
 #[allow(clippy::too_many_arguments)]
 fn parse_functions(
-    rows: &[&[u8]],
+    rows: &[Row],
     strings: &[String],
     raw_tags: &[String],
     raw_secs: &[String],
@@ -638,7 +630,7 @@ fn parse_functions(
 ) -> AppResult<()> {
     let mut i = 0;
     while i < rows.len() {
-        let row = rows[i];
+        let row = &rows[i];
         if is_continuation(row) {
             i += 1;
             continue;
@@ -654,9 +646,9 @@ fn parse_functions(
         let mut parameters = Vec::new();
 
         i += 1;
-        while i < rows.len() && is_continuation(rows[i]) {
+        while i < rows.len() && is_continuation(&rows[i]) {
             parse_return_and_param_subrow(
-                rows[i],
+                &rows[i],
                 strings,
                 raw_cats,
                 &mut returns,
@@ -688,7 +680,7 @@ fn parse_functions(
 
 #[allow(clippy::too_many_arguments)]
 fn parse_events(
-    rows: &[&[u8]],
+    rows: &[Row],
     strings: &[String],
     raw_tags: &[String],
     raw_secs: &[String],
@@ -699,7 +691,7 @@ fn parse_events(
 ) -> AppResult<()> {
     let mut i = 0;
     while i < rows.len() {
-        let row = rows[i];
+        let row = &rows[i];
         if is_continuation(row) {
             i += 1;
             continue;
@@ -715,9 +707,9 @@ fn parse_events(
         let mut parameters = Vec::new();
 
         i += 1;
-        while i < rows.len() && is_continuation(rows[i]) {
+        while i < rows.len() && is_continuation(&rows[i]) {
             parse_return_and_param_subrow(
-                rows[i],
+                &rows[i],
                 strings,
                 raw_cats,
                 &mut unused_returns,
@@ -748,7 +740,7 @@ fn parse_events(
 
 #[allow(clippy::too_many_arguments)]
 fn parse_callbacks(
-    rows: &[&[u8]],
+    rows: &[Row],
     strings: &[String],
     raw_tags: &[String],
     raw_secs: &[String],
@@ -759,7 +751,7 @@ fn parse_callbacks(
 ) -> AppResult<()> {
     let mut i = 0;
     while i < rows.len() {
-        let row = rows[i];
+        let row = &rows[i];
         if is_continuation(row) {
             i += 1;
             continue;
@@ -775,9 +767,9 @@ fn parse_callbacks(
         let mut parameters = Vec::new();
 
         i += 1;
-        while i < rows.len() && is_continuation(rows[i]) {
+        while i < rows.len() && is_continuation(&rows[i]) {
             parse_return_and_param_subrow(
-                rows[i],
+                &rows[i],
                 strings,
                 raw_cats,
                 &mut returns,
@@ -808,7 +800,7 @@ fn parse_callbacks(
 }
 
 fn parse_enums(
-    rows: &[&[u8]],
+    rows: &[Row],
     strings: &[String],
     raw_tags: &[String],
     out: &mut Vec<RefEnumInfo>,
@@ -816,7 +808,7 @@ fn parse_enums(
 ) -> AppResult<()> {
     let mut i = 0;
     while i < rows.len() {
-        let row = rows[i];
+        let row = &rows[i];
         if is_continuation(row) {
             i += 1;
             continue;
@@ -852,7 +844,7 @@ fn parse_enums(
         });
 
         i += 1;
-        while i < rows.len() && is_continuation(rows[i]) {
+        while i < rows.len() && is_continuation(&rows[i]) {
             i += 1;
         }
     }
@@ -860,7 +852,7 @@ fn parse_enums(
 }
 
 fn parse_enum_items(
-    rows: &[&[u8]],
+    rows: &[Row],
     strings: &[String],
     raw_tags: &[String],
     out: &mut Vec<RefEnumItemInfo>,
@@ -868,7 +860,7 @@ fn parse_enum_items(
 ) -> AppResult<()> {
     let mut i = 0;
     while i < rows.len() {
-        let row = rows[i];
+        let row = &rows[i];
         if is_continuation(row) {
             i += 1;
             continue;
@@ -881,8 +873,8 @@ fn parse_enum_items(
 
         let mut legacy_names = Vec::new();
         i += 1;
-        while i < rows.len() && is_continuation(rows[i]) {
-            let sub = rows[i];
+        while i < rows.len() && is_continuation(&rows[i]) {
+            let sub = &rows[i];
             let leg_idx = row_u16(sub, 15);
             if leg_idx != U16_SENTINEL
                 && let Some(leg_name) = decode_str_opt(leg_idx, strings, "EnumItem.LEGACY_NAME")?
@@ -911,7 +903,7 @@ fn parse_enum_items(
 }
 
 fn parse_types(
-    rows: &[&[u8]],
+    rows: &[Row],
     strings: &[String],
     raw_tags: &[String],
     raw_cats: &[String],
@@ -920,7 +912,7 @@ fn parse_types(
 ) -> AppResult<()> {
     let mut i = 0;
     while i < rows.len() {
-        let row = rows[i];
+        let row = &rows[i];
         if is_continuation(row) {
             i += 1;
             continue;
@@ -956,7 +948,7 @@ fn parse_types(
         });
 
         i += 1;
-        while i < rows.len() && is_continuation(rows[i]) {
+        while i < rows.len() && is_continuation(&rows[i]) {
             i += 1;
         }
     }

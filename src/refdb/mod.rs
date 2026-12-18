@@ -13,9 +13,7 @@ use tracing::debug;
 use url::Url;
 
 use crate::error::{AppError, AppResult};
-use crate::http::{
-    AllowedSource, LiveHttpClient, REF_BASE, paginate_text, validate_allowed_url,
-};
+use crate::http::{AllowedSource, LiveHttpClient, REF_BASE, paginate_text, validate_allowed_url};
 use crate::refdb::binary::ParsedRefDb;
 use crate::refdb::types::{
     RefCallbackInfo, RefClassHtmlDocs, RefClassInfo, RefDbStats, RefEntityKind, RefEnumHtmlDocs,
@@ -398,8 +396,9 @@ impl RefClient {
             .map(|indices| {
                 indices
                     .iter()
-                    .map(|&idx| db.enum_items[idx].clone())
+                    .map(|&idx| &db.enum_items[idx])
                     .filter(|it| include_removed || !it.removed)
+                    .cloned()
                     .collect()
             })
             .unwrap_or_default();
@@ -564,6 +563,19 @@ impl RefClient {
         offset: usize,
         max_chars: usize,
     ) -> AppResult<RefArbitraryPage> {
+        self.fetch_url_with_refresh(url, raw_html, offset, max_chars, false)
+            .await
+    }
+
+    /// As `fetch_url`, optionally bypassing freshness checks for either a page or the index.
+    pub async fn fetch_url_with_refresh(
+        &self,
+        url: &Url,
+        raw_html: bool,
+        offset: usize,
+        max_chars: usize,
+        force_refresh: bool,
+    ) -> AppResult<RefArbitraryPage> {
         let (validated, source) = validate_allowed_url(url.as_str())?;
         if source != AllowedSource::RobloxApiRef {
             return Err(AppError::DisallowedUrl(url.to_string()));
@@ -575,8 +587,8 @@ impl RefClient {
             max_chars
         };
 
-        if validated.path().ends_with("/search.db") {
-            let stats = self.stats(false).await?;
+        if validated.path() == "/ref/search.db" {
+            let stats = self.stats(force_refresh).await?;
             let json = serde_json::to_string_pretty(&stats)
                 .map_err(|e| AppError::Internal(format!("failed to serialize stats: {e}")))?;
             let (content, total_chars, truncated) = paginate_text(&json, offset, eff_max);
@@ -593,7 +605,7 @@ impl RefClient {
 
         let resp = self
             .http
-            .get_cached(validated.as_str(), HTML_TTL, false)
+            .get_cached(validated.as_str(), HTML_TTL, force_refresh)
             .await?;
 
         let raw_text = resp.text();
@@ -644,12 +656,9 @@ impl RefClient {
 }
 
 fn strip_enum_prefix(name: &str) -> &str {
-    if let Some(rest) = name.strip_prefix("Enum.") {
-        rest
-    } else if name.len() >= 5 && name[..5].eq_ignore_ascii_case("enum.") {
-        &name[5..]
-    } else {
-        name
+    match name.split_once('.') {
+        Some((prefix, rest)) if prefix.eq_ignore_ascii_case("enum") => rest,
+        _ => name,
     }
 }
 
@@ -694,8 +703,11 @@ fn collect_class_members(
         .get(&key)
         .map(|idxs| {
             idxs.iter()
-                .map(|&i| db.properties[i].clone())
-                .filter(|p| (include_removed || !p.removed) && matches_member_filter(&p.name, filter_lower))
+                .map(|&i| &db.properties[i])
+                .filter(|p| {
+                    (include_removed || !p.removed) && matches_member_filter(&p.name, filter_lower)
+                })
+                .cloned()
                 .collect()
         })
         .unwrap_or_default();
@@ -705,8 +717,11 @@ fn collect_class_members(
         .get(&key)
         .map(|idxs| {
             idxs.iter()
-                .map(|&i| db.functions[i].clone())
-                .filter(|f| (include_removed || !f.removed) && matches_member_filter(&f.name, filter_lower))
+                .map(|&i| &db.functions[i])
+                .filter(|f| {
+                    (include_removed || !f.removed) && matches_member_filter(&f.name, filter_lower)
+                })
+                .cloned()
                 .collect()
         })
         .unwrap_or_default();
@@ -716,8 +731,11 @@ fn collect_class_members(
         .get(&key)
         .map(|idxs| {
             idxs.iter()
-                .map(|&i| db.events[i].clone())
-                .filter(|e| (include_removed || !e.removed) && matches_member_filter(&e.name, filter_lower))
+                .map(|&i| &db.events[i])
+                .filter(|e| {
+                    (include_removed || !e.removed) && matches_member_filter(&e.name, filter_lower)
+                })
+                .cloned()
                 .collect()
         })
         .unwrap_or_default();
@@ -727,8 +745,11 @@ fn collect_class_members(
         .get(&key)
         .map(|idxs| {
             idxs.iter()
-                .map(|&i| db.callbacks[i].clone())
-                .filter(|c| (include_removed || !c.removed) && matches_member_filter(&c.name, filter_lower))
+                .map(|&i| &db.callbacks[i])
+                .filter(|c| {
+                    (include_removed || !c.removed) && matches_member_filter(&c.name, filter_lower)
+                })
+                .cloned()
                 .collect()
         })
         .unwrap_or_default();
@@ -776,8 +797,16 @@ fn format_returns(returns: &[RefTypeRef]) -> String {
 
 enum ParsedQuery {
     Empty,
-    Qualified { owner: String, member: String },
-    General { full: String, tokens: Vec<String> },
+    EnumName(String),
+    Qualified {
+        owner: String,
+        member: String,
+        enum_item: bool,
+    },
+    General {
+        full: String,
+        tokens: Vec<String>,
+    },
 }
 
 fn parse_search_query(raw: Option<&str>) -> ParsedQuery {
@@ -786,26 +815,20 @@ fn parse_search_query(raw: Option<&str>) -> ParsedQuery {
     };
     let lower = q.to_ascii_lowercase();
 
-    // Support `Enum.Material.Plastic` -> owner="material", member="plastic"
-    let stripped = if let Some(rest) = lower.strip_prefix("enum.") {
-        if rest.contains('.') || rest.contains(':') {
-            rest
-        } else {
-            lower.as_str()
+    if !lower.contains(char::is_whitespace) {
+        let enum_path = lower.strip_prefix("enum.");
+        let path = enum_path.unwrap_or(&lower);
+        if let Some((owner, member)) = path.split_once(['.', ':']) {
+            if !owner.is_empty() && !member.is_empty() {
+                return ParsedQuery::Qualified {
+                    owner: owner.to_owned(),
+                    member: member.to_owned(),
+                    enum_item: enum_path.is_some(),
+                };
+            }
+        } else if enum_path.is_some() && !path.is_empty() {
+            return ParsedQuery::EnumName(path.to_owned());
         }
-    } else {
-        lower.as_str()
-    };
-
-    if !stripped.contains(char::is_whitespace)
-        && let Some((owner, member)) = stripped.split_once(['.', ':'])
-        && !owner.is_empty()
-        && !member.is_empty()
-    {
-        return ParsedQuery::Qualified {
-            owner: owner.to_owned(),
-            member: member.to_owned(),
-        };
     }
 
     let tokens = lower
@@ -832,7 +855,19 @@ fn score_candidate(
 ) -> Option<i32> {
     let base_score = match pq {
         ParsedQuery::Empty => 0,
-        ParsedQuery::Qualified { owner, member } => {
+        ParsedQuery::EnumName(name) => {
+            let candidate = primary.to_ascii_lowercase();
+            if candidate == *name {
+                1025
+            } else if candidate.starts_with(name) {
+                725
+            } else if candidate.contains(name) {
+                485
+            } else {
+                return None;
+            }
+        }
+        ParsedQuery::Qualified { owner, member, .. } => {
             let sec = secondary?;
             let p_low = primary.to_ascii_lowercase();
             let s_low = sec.to_ascii_lowercase();
@@ -888,7 +923,9 @@ fn score_candidate(
                     } else if full_low.contains(tok.as_str()) {
                         token_score += 110;
                     } else if sum_low.contains(tok.as_str())
-                        || tags.iter().any(|t| t.to_ascii_lowercase().contains(tok.as_str()))
+                        || tags
+                            .iter()
+                            .any(|t| t.to_ascii_lowercase().contains(tok.as_str()))
                     {
                         token_score += 50;
                     } else {
@@ -912,11 +949,7 @@ fn score_candidate(
     Some(score)
 }
 
-fn matches_tags(
-    entity_tags: &[String],
-    req_tags: &[String],
-    exclude_tags: &[String],
-) -> bool {
+fn matches_tags(entity_tags: &[String], req_tags: &[String], exclude_tags: &[String]) -> bool {
     for req in req_tags {
         if !entity_tags.iter().any(|t| t.eq_ignore_ascii_case(req)) {
             return false;
@@ -972,29 +1005,34 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
         req.limit.min(MAX_SEARCH_LIMIT)
     };
 
+    let pq = parse_search_query(req.query.as_deref());
     let kind_filter: Option<HashSet<RefEntityKind>> = req
         .kinds
         .as_ref()
         .filter(|v| !v.is_empty())
         .map(|v| v.iter().copied().collect());
     let allows_kind = |k: RefEntityKind| {
-        kind_filter
-            .as_ref()
-            .is_none_or(|set| set.contains(&k))
+        let query_allows = match &pq {
+            ParsedQuery::EnumName(_) => k == RefEntityKind::Enum,
+            ParsedQuery::Qualified {
+                enum_item: true, ..
+            } => k == RefEntityKind::EnumItem,
+            _ => true,
+        };
+        query_allows && kind_filter.as_ref().is_none_or(|set| set.contains(&k))
     };
 
     let class_filter = req
         .class_name
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
+        .filter(|s| !s.is_empty());
     let enum_filter = req
         .enum_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| strip_enum_prefix(s).to_ascii_lowercase());
+        .map(strip_enum_prefix);
     let req_tags: Vec<String> = req
         .tags
         .unwrap_or_default()
@@ -1024,9 +1062,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| strip_enum_prefix(s).to_ascii_lowercase());
+        .map(strip_enum_prefix);
 
-    let pq = parse_search_query(req.query.as_deref());
     let mut hits = Vec::new();
 
     // Classes
@@ -1040,8 +1077,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !req.include_removed && c.removed {
                 continue;
             }
-            if let Some(ref cf) = class_filter
-                && c.name.to_ascii_lowercase() != *cf
+            if let Some(cf) = class_filter
+                && !c.name.eq_ignore_ascii_case(cf)
             {
                 continue;
             }
@@ -1085,8 +1122,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !req.include_removed && p.removed {
                 continue;
             }
-            if let Some(ref cf) = class_filter
-                && p.class_name.to_ascii_lowercase() != *cf
+            if let Some(cf) = class_filter
+                && !p.class_name.eq_ignore_ascii_case(cf)
             {
                 continue;
             }
@@ -1103,8 +1140,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !matches_opt_filter(p.thread_safety.as_deref(), safe_filter) {
                 continue;
             }
-            if let Some(ref vt) = vtype_filter
-                && p.value_type.name.to_ascii_lowercase() != *vt
+            if let Some(vt) = vtype_filter
+                && !p.value_type.name.eq_ignore_ascii_case(vt)
             {
                 continue;
             }
@@ -1149,8 +1186,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !req.include_removed && f.removed {
                 continue;
             }
-            if let Some(ref cf) = class_filter
-                && f.class_name.to_ascii_lowercase() != *cf
+            if let Some(cf) = class_filter
+                && !f.class_name.eq_ignore_ascii_case(cf)
             {
                 continue;
             }
@@ -1163,15 +1200,12 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !matches_opt_filter(f.thread_safety.as_deref(), safe_filter) {
                 continue;
             }
-            if let Some(ref vt) = vtype_filter {
+            if let Some(vt) = vtype_filter {
                 let in_params = f
                     .parameters
                     .iter()
-                    .any(|p| p.value_type.name.to_ascii_lowercase() == *vt);
-                let in_rets = f
-                    .returns
-                    .iter()
-                    .any(|r| r.name.to_ascii_lowercase() == *vt);
+                    .any(|p| p.value_type.name.eq_ignore_ascii_case(vt));
+                let in_rets = f.returns.iter().any(|r| r.name.eq_ignore_ascii_case(vt));
                 if !(in_params || in_rets) {
                     continue;
                 }
@@ -1215,8 +1249,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !req.include_removed && e.removed {
                 continue;
             }
-            if let Some(ref cf) = class_filter
-                && e.class_name.to_ascii_lowercase() != *cf
+            if let Some(cf) = class_filter
+                && !e.class_name.eq_ignore_ascii_case(cf)
             {
                 continue;
             }
@@ -1229,11 +1263,11 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !matches_opt_filter(e.thread_safety.as_deref(), safe_filter) {
                 continue;
             }
-            if let Some(ref vt) = vtype_filter
+            if let Some(vt) = vtype_filter
                 && !e
                     .parameters
                     .iter()
-                    .any(|p| p.value_type.name.to_ascii_lowercase() == *vt)
+                    .any(|p| p.value_type.name.eq_ignore_ascii_case(vt))
             {
                 continue;
             }
@@ -1272,8 +1306,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !req.include_removed && c.removed {
                 continue;
             }
-            if let Some(ref cf) = class_filter
-                && c.class_name.to_ascii_lowercase() != *cf
+            if let Some(cf) = class_filter
+                && !c.class_name.eq_ignore_ascii_case(cf)
             {
                 continue;
             }
@@ -1286,15 +1320,12 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !matches_opt_filter(c.thread_safety.as_deref(), safe_filter) {
                 continue;
             }
-            if let Some(ref vt) = vtype_filter {
+            if let Some(vt) = vtype_filter {
                 let in_params = c
                     .parameters
                     .iter()
-                    .any(|p| p.value_type.name.to_ascii_lowercase() == *vt);
-                let in_rets = c
-                    .returns
-                    .iter()
-                    .any(|r| r.name.to_ascii_lowercase() == *vt);
+                    .any(|p| p.value_type.name.eq_ignore_ascii_case(vt));
+                let in_rets = c.returns.iter().any(|r| r.name.eq_ignore_ascii_case(vt));
                 if !(in_params || in_rets) {
                     continue;
                 }
@@ -1343,8 +1374,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !req.include_removed && e.removed {
                 continue;
             }
-            if let Some(ref ef) = enum_filter
-                && e.name.to_ascii_lowercase() != *ef
+            if let Some(ef) = enum_filter
+                && !e.name.eq_ignore_ascii_case(ef)
             {
                 continue;
             }
@@ -1391,8 +1422,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !req.include_removed && item.removed {
                 continue;
             }
-            if let Some(ref ef) = enum_filter
-                && item.enum_name.to_ascii_lowercase() != *ef
+            if let Some(ef) = enum_filter
+                && !item.enum_name.eq_ignore_ascii_case(ef)
             {
                 continue;
             }
@@ -1447,8 +1478,8 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
             if !req.include_removed && t.removed {
                 continue;
             }
-            if let Some(ref vt) = vtype_filter
-                && t.name.to_ascii_lowercase() != *vt
+            if let Some(vt) = vtype_filter
+                && !t.name.eq_ignore_ascii_case(vt)
             {
                 continue;
             }
@@ -1493,7 +1524,7 @@ pub(crate) fn search_db(db: &ParsedRefDb, req: RefSearchQuery) -> RefSearchOutpu
     let offset = req.offset.min(total_matches);
     let end = offset.saturating_add(eff_limit).min(total_matches);
     let has_more = end < total_matches;
-    let page = hits[offset..end].to_vec();
+    let page = hits.drain(offset..end).collect();
 
     RefSearchOutput {
         query: req.query,
@@ -1524,11 +1555,7 @@ pub(crate) fn find_type_usage(
     let kind_filter: Option<HashSet<RefEntityKind>> = kinds
         .filter(|v| !v.is_empty())
         .map(|v| v.into_iter().collect());
-    let allows_kind = |k: RefEntityKind| {
-        kind_filter
-            .as_ref()
-            .is_none_or(|set| set.contains(&k))
-    };
+    let allows_kind = |k: RefEntityKind| kind_filter.as_ref().is_none_or(|set| set.contains(&k));
 
     let type_info = db
         .type_index
@@ -1539,9 +1566,7 @@ pub(crate) fn find_type_usage(
 
     if allows_kind(RefEntityKind::Property) {
         for p in &db.properties {
-            if (!include_removed && p.removed)
-                || p.value_type.name.to_ascii_lowercase() != target_lower
-            {
+            if (!include_removed && p.removed) || !p.value_type.name.eq_ignore_ascii_case(cleaned) {
                 continue;
             }
             usages.push(RefTypeUsageHit {
@@ -1562,7 +1587,7 @@ pub(crate) fn find_type_usage(
                 continue;
             }
             for param in &f.parameters {
-                if param.value_type.name.to_ascii_lowercase() == target_lower {
+                if param.value_type.name.eq_ignore_ascii_case(cleaned) {
                     usages.push(RefTypeUsageHit {
                         kind: RefEntityKind::Function,
                         class_name: f.class_name.clone(),
@@ -1575,7 +1600,7 @@ pub(crate) fn find_type_usage(
                 }
             }
             for (idx, ret) in f.returns.iter().enumerate() {
-                if ret.name.to_ascii_lowercase() == target_lower {
+                if ret.name.eq_ignore_ascii_case(cleaned) {
                     let role = if f.returns.len() == 1 {
                         "return".to_owned()
                     } else {
@@ -1601,7 +1626,7 @@ pub(crate) fn find_type_usage(
                 continue;
             }
             for param in &e.parameters {
-                if param.value_type.name.to_ascii_lowercase() == target_lower {
+                if param.value_type.name.eq_ignore_ascii_case(cleaned) {
                     usages.push(RefTypeUsageHit {
                         kind: RefEntityKind::Event,
                         class_name: e.class_name.clone(),
@@ -1622,7 +1647,7 @@ pub(crate) fn find_type_usage(
                 continue;
             }
             for param in &c.parameters {
-                if param.value_type.name.to_ascii_lowercase() == target_lower {
+                if param.value_type.name.eq_ignore_ascii_case(cleaned) {
                     usages.push(RefTypeUsageHit {
                         kind: RefEntityKind::Callback,
                         class_name: c.class_name.clone(),
@@ -1635,7 +1660,7 @@ pub(crate) fn find_type_usage(
                 }
             }
             for (idx, ret) in c.returns.iter().enumerate() {
-                if ret.name.to_ascii_lowercase() == target_lower {
+                if ret.name.eq_ignore_ascii_case(cleaned) {
                     let role = if c.returns.len() == 1 {
                         "return".to_owned()
                     } else {
@@ -1674,7 +1699,7 @@ pub(crate) fn find_type_usage(
         offset,
         limit: eff_limit,
         has_more,
-        usages: usages[offset..end].to_vec(),
+        usages: usages.drain(offset..end).collect(),
     }
 }
 
@@ -1792,14 +1817,8 @@ pub(crate) fn build_hierarchy(
         };
 
         let mut visited = HashSet::new();
-        let root_node = build_hierarchy_node(
-            db,
-            class,
-            0,
-            clamped_depth,
-            include_removed,
-            &mut visited,
-        );
+        let root_node =
+            build_hierarchy_node(db, class, 0, clamped_depth, include_removed, &mut visited);
 
         return Ok(RefHierarchyOutput {
             class_name: Some(class.name.clone()),
@@ -2039,10 +2058,19 @@ mod tests {
             items_by_enum,
             types,
             type_index,
-            known_tags: vec!["Service".into(), "NotCreatable".into(), "NotReplicated".into()],
+            known_tags: vec![
+                "Service".into(),
+                "NotCreatable".into(),
+                "NotReplicated".into(),
+            ],
             known_secs: vec![],
             known_safes: vec!["ReadSafe".into()],
-            known_cats: vec!["Class".into(), "DataType".into(), "Enum".into(), "Primitive".into()],
+            known_cats: vec![
+                "Class".into(),
+                "DataType".into(),
+                "Enum".into(),
+                "Primitive".into(),
+            ],
         }
     }
 
@@ -2091,6 +2119,96 @@ mod tests {
         );
         assert_eq!(res_svc.total_matches, 1);
         assert_eq!(res_svc.hits[0].primary, "Workspace");
+    }
+
+    #[test]
+    fn enum_namespace_disambiguates_enums_items_and_class_members() {
+        let mut db = fixture_db();
+        // The unqualified owner/member path can legitimately match both kinds.
+        db.properties[0].class_name = "PartType".into();
+        db.properties[0].name = "Block".into();
+        let search = |query: &str, kinds: Option<Vec<RefEntityKind>>| {
+            search_db(
+                &db,
+                RefSearchQuery {
+                    query: Some(query.into()),
+                    kinds,
+                    ..Default::default()
+                },
+            )
+        };
+
+        let top_level = search(" eNuM.pArTtYpE ", None);
+        assert_eq!(top_level.total_matches, 1);
+        assert_eq!(top_level.hits[0].full_name, "Enum.PartType");
+        let item = search("ENUM.PartType.Block", None);
+        assert_eq!(item.total_matches, 1);
+        assert_eq!(item.hits[0].full_name, "Enum.PartType.Block");
+        assert_eq!(search("PartType.Block", None).total_matches, 2);
+        assert_eq!(
+            search("Enum.PartType.Block", Some(vec![RefEntityKind::Property])).total_matches,
+            0
+        );
+    }
+
+    #[test]
+    fn enum_and_value_filters_accept_case_variants_and_unicode_names() {
+        let db = fixture_db();
+        for (filter, expected) in [(" eNuM.pArTtYpE ", 2), ("位置", 0)] {
+            let output = search_db(
+                &db,
+                RefSearchQuery {
+                    enum_name: Some(filter.into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(output.total_matches, expected);
+        }
+        for (filter, expected) in [(" EnUm.pArTtYpE ", 1), ("位置", 0)] {
+            let output = search_db(
+                &db,
+                RefSearchQuery {
+                    value_type: Some(filter.into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(output.total_matches, expected);
+            assert_eq!(
+                find_type_usage(&db, filter, None, false, 0, 10).total_matches,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn search_pages_keep_total_order_and_clamp_offset() {
+        let db = fixture_db();
+        let page = |offset, limit| {
+            search_db(
+                &db,
+                RefSearchQuery {
+                    kinds: Some(vec![RefEntityKind::Property]),
+                    offset,
+                    limit,
+                    ..Default::default()
+                },
+            )
+        };
+        let first = page(0, 1);
+        assert_eq!(first.total_matches, 2);
+        assert_eq!(first.hits[0].full_name, "BasePart.Position");
+        assert!(first.has_more);
+
+        let second = page(1, 1);
+        assert_eq!(second.total_matches, 2);
+        assert_eq!(second.hits[0].full_name, "Part.Shape");
+        assert!(!second.has_more);
+
+        let empty = page(usize::MAX, usize::MAX);
+        assert!(empty.hits.is_empty());
+        assert_eq!(empty.offset, 2);
+        assert_eq!(empty.limit, MAX_SEARCH_LIMIT);
+        assert!(!empty.has_more);
     }
 
     #[test]
