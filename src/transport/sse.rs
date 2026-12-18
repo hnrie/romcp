@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +9,6 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use futures::Stream;
 use rmcp::model::{ClientJsonRpcMessage, ServerJsonRpcMessage};
 use rmcp::transport::Transport;
 use rmcp::{RoleServer, ServiceExt};
@@ -31,6 +29,7 @@ pub struct LegacySseState {
     message_path: String,
     sessions: Arc<RwLock<HashMap<String, mpsc::Sender<ClientJsonRpcMessage>>>>,
     ct: CancellationToken,
+    keep_alive: Option<Duration>,
 }
 
 impl LegacySseState {
@@ -40,7 +39,13 @@ impl LegacySseState {
             message_path,
             sessions: Arc::new(RwLock::new(HashMap::new())),
             ct,
+            keep_alive: Some(Duration::from_secs(15)),
         }
+    }
+
+    pub(super) fn with_keep_alive(mut self, interval: Option<Duration>) -> Self {
+        self.keep_alive = interval;
+        self
     }
 }
 
@@ -54,11 +59,11 @@ pub struct SseMessageQuery {
 
 impl SseMessageQuery {
     fn resolve(&self) -> Option<&str> {
-        self.session_id
-            .as_deref()
-            .or(self.session_id_snake.as_deref())
+        [self.session_id.as_deref(), self.session_id_snake.as_deref()]
+            .into_iter()
+            .flatten()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .find(|id| !id.is_empty())
     }
 }
 
@@ -81,11 +86,7 @@ impl Transport<RoleServer> for LegacySseTransport {
         item: ServerJsonRpcMessage,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
         let tx = self.tx_out.clone();
-        async move {
-            tx.send(item)
-                .await
-                .map_err(|_| SseTransportError::Closed)
-        }
+        async move { tx.send(item).await.map_err(|_| SseTransportError::Closed) }
     }
 
     async fn receive(&mut self) -> Option<ClientJsonRpcMessage> {
@@ -98,33 +99,11 @@ impl Transport<RoleServer> for LegacySseTransport {
     }
 }
 
-/// Ensures the session entry is removed from the session map whenever the SSE stream ends
-/// or the client disconnects.
-struct SessionCleanupGuard {
-    session_id: String,
-    sessions: Arc<RwLock<HashMap<String, mpsc::Sender<ClientJsonRpcMessage>>>>,
-    session_ct: CancellationToken,
-}
-
-impl Drop for SessionCleanupGuard {
-    fn drop(&mut self) {
-        self.session_ct.cancel();
-        let session_id = self.session_id.clone();
-        let sessions = Arc::clone(&self.sessions);
-        tokio::spawn(async move {
-            sessions.write().await.remove(&session_id);
-            debug!(%session_id, "legacy SSE session removed");
-        });
-    }
-}
-
 /// `GET /sse` handler for legacy MCP 2024-11-05 HTTP+SSE clients.
 ///
 /// Immediately emits `event: endpoint` pointing to `<message_path>?sessionId=<id>`,
 /// then streams every server JSON-RPC response/notification as `event: message`.
-pub async fn handle_sse_connect(
-    State(state): State<LegacySseState>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+pub async fn handle_sse_connect(State(state): State<LegacySseState>) -> impl IntoResponse {
     let session_id = Uuid::new_v4().to_string();
     let (tx_in, rx_in) = mpsc::channel::<ClientJsonRpcMessage>(CHANNEL_CAPACITY);
     let (tx_out, rx_out) = mpsc::channel::<ServerJsonRpcMessage>(CHANNEL_CAPACITY);
@@ -143,39 +122,32 @@ pub async fn handle_sse_connect(
 
     tokio::spawn(async move {
         let transport = LegacySseTransport { tx_out, rx_in };
-        match server.serve(transport).await {
+        match server.serve_with_ct(transport, task_ct.child_token()).await {
             Ok(running) => {
-                tokio::select! {
-                    res = running.waiting() => {
-                        debug!(session_id = %task_session_id, ?res, "legacy SSE MCP session finished");
-                    }
-                    _ = task_ct.cancelled() => {
-                        debug!(session_id = %task_session_id, "legacy SSE MCP session cancelled");
-                    }
-                }
+                let result = running.waiting().await;
+                debug!(session_id = %task_session_id, ?result, "legacy SSE MCP session finished");
             }
-            Err(err) => {
-                warn!(session_id = %task_session_id, error = ?err, "legacy SSE MCP session handshake/run error");
+            Err(err) if !task_ct.is_cancelled() => {
+                warn!(session_id = %task_session_id, ?err, "legacy SSE MCP session handshake/run error");
             }
+            Err(_) => {}
         }
         task_sessions.write().await.remove(&task_session_id);
     });
 
     let endpoint_uri = format!("{}?sessionId={}", state.message_path, session_id);
-    info!(%session_id, %endpoint_uri, "legacy SSE client connected");
+    info!("legacy SSE client connected");
 
-    let guard = SessionCleanupGuard {
-        session_id: session_id.clone(),
-        sessions: Arc::clone(&state.sessions),
-        session_ct: session_ct.clone(),
-    };
+    // Dropping the response interrupts even an unfinished handshake; the single
+    // owner task above removes the map entry. No async work is spawned in Drop.
+    let guard = session_ct.clone().drop_guard();
 
     let stream = futures::stream::unfold(
         (Some(endpoint_uri), rx_out, session_ct, guard),
         |(mut pending_endpoint, mut rx_out, ct, guard)| async move {
             if let Some(endpoint) = pending_endpoint.take() {
                 let evt = Event::default().event("endpoint").data(endpoint);
-                return Some((Ok(evt), (None, rx_out, ct, guard)));
+                return Some((Ok::<_, Infallible>(evt), (None, rx_out, ct, guard)));
             }
 
             tokio::select! {
@@ -197,12 +169,13 @@ pub async fn handle_sse_connect(
         },
     );
 
-    let boxed: Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> = Box::pin(stream);
-    Sse::new(boxed).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("keep-alive"),
-    )
+    let response = Sse::new(stream);
+    match state.keep_alive {
+        Some(interval) => response
+            .keep_alive(KeepAlive::new().interval(interval).text("keep-alive"))
+            .into_response(),
+        None => response.into_response(),
+    }
 }
 
 /// `POST /message?sessionId=<id>` handler for legacy MCP 2024-11-05 HTTP+SSE clients.
@@ -249,4 +222,77 @@ pub async fn handle_sse_message(
     }
 
     (StatusCode::ACCEPTED, "Accepted").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use tokio::time::timeout;
+
+    #[test]
+    fn session_query_accepts_nonblank_alias_and_prefers_canonical_id() {
+        for (canonical, expected) in [(" ", "fallback"), (" first ", "first")] {
+            let q = SseMessageQuery {
+                session_id: Some(canonical.to_owned()),
+                session_id_snake: Some("fallback".to_owned()),
+            };
+            assert_eq!(q.resolve(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_keep_alive_and_shutdown_before_initialization() {
+        let ct = CancellationToken::new();
+        let state = LegacySseState::new(RomcpServer::new().unwrap(), "/submit".into(), ct.clone())
+            .with_keep_alive(Some(Duration::from_millis(5)));
+        let mut body = handle_sse_connect(State(state.clone()))
+            .await
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let endpoint = body.next().await.unwrap().unwrap();
+        assert!(
+            std::str::from_utf8(&endpoint)
+                .unwrap()
+                .contains("/submit?sessionId=")
+        );
+        let heartbeat = timeout(Duration::from_secs(2), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&heartbeat)
+                .unwrap()
+                .contains("keep-alive")
+        );
+        ct.cancel();
+        assert!(
+            timeout(Duration::from_secs(2), body.next())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_uninitialized_response_releases_session() {
+        let state = LegacySseState::new(
+            RomcpServer::new().unwrap(),
+            "/message".into(),
+            CancellationToken::new(),
+        )
+        .with_keep_alive(None);
+        let response = handle_sse_connect(State(state.clone())).await;
+        assert_eq!(state.sessions.read().await.len(), 1);
+        drop(response);
+        timeout(Duration::from_secs(2), async {
+            while !state.sessions.read().await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("response drop should cancel the handshake and release its session");
+    }
 }

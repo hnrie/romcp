@@ -1,8 +1,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
@@ -38,7 +38,6 @@ enum WsTransportError {
 struct WsTransport {
     sink: Arc<Mutex<SplitSink<WebSocket, Message>>>,
     stream: SplitStream<WebSocket>,
-    ct: CancellationToken,
 }
 
 impl Transport<RoleServer> for WsTransport {
@@ -59,12 +58,7 @@ impl Transport<RoleServer> for WsTransport {
 
     async fn receive(&mut self) -> Option<ClientJsonRpcMessage> {
         loop {
-            let next = tokio::select! {
-                _ = self.ct.cancelled() => return None,
-                frame = self.stream.next() => frame,
-            };
-
-            match next? {
+            match self.stream.next().await? {
                 Ok(Message::Text(text)) => {
                     let trimmed = text.trim();
                     if trimmed.is_empty() {
@@ -85,11 +79,8 @@ impl Transport<RoleServer> for WsTransport {
                         }
                     }
                 }
-                Ok(Message::Ping(payload)) => {
-                    let mut guard = self.sink.lock().await;
-                    let _ = guard.send(Message::Pong(payload)).await;
-                }
-                Ok(Message::Pong(_)) => {}
+                // Axum automatically replies to ping control frames.
+                Ok(Message::Ping(_) | Message::Pong(_)) => {}
                 Ok(Message::Close(_)) => return None,
                 Err(err) => {
                     debug!(error = %err, "WebSocket receive error; closing session");
@@ -101,8 +92,7 @@ impl Transport<RoleServer> for WsTransport {
 
     async fn close(&mut self) -> Result<(), Self::Error> {
         let mut guard = self.sink.lock().await;
-        let _ = guard.send(Message::Close(None)).await;
-        let _ = guard.close().await;
+        guard.close().await?;
         Ok(())
     }
 }
@@ -117,20 +107,71 @@ pub async fn handle_ws_upgrade(
     ws.protocols(["mcp"]).on_upgrade(move |socket| async move {
         info!("WebSocket MCP client connected");
         let (sink, stream) = socket.split();
+        let ct = state.ct.child_token();
+        let sink = Arc::new(Mutex::new(sink));
         let transport = WsTransport {
-            sink: Arc::new(Mutex::new(sink)),
+            sink: sink.clone(),
             stream,
-            ct: state.ct.child_token(),
         };
 
-        match state.server.clone().serve(transport).await {
+        match state.server.serve_with_ct(transport, ct.clone()).await {
             Ok(running) => {
                 let res = running.waiting().await;
                 debug!(?res, "WebSocket MCP session ended");
             }
             Err(err) => {
-                warn!(error = ?err, "WebSocket MCP session error");
+                if !ct.is_cancelled() {
+                    warn!(error = ?err, "WebSocket MCP session error");
+                }
+                // No RunningService owns this failed/interrupted handshake. Finish
+                // the WebSocket close exchange rather than just dropping the stream.
+                let _ = sink.lock().await.close().await;
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{TransportConfig, TransportMode, serve_http_listener};
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+    use tokio_tungstenite::{connect_async, tungstenite};
+
+    #[tokio::test]
+    async fn ping_and_shutdown_before_mcp_initialize() {
+        let ct = CancellationToken::new();
+        let token = ct.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = TransportConfig {
+            mode: TransportMode::Ws,
+            ..Default::default()
+        };
+        let server = RomcpServer::new().unwrap();
+        let task =
+            tokio::spawn(
+                async move { serve_http_listener(server, listener, &config, token).await },
+            );
+        timeout(Duration::from_secs(5), async {
+            let (mut socket, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+            let payload = axum::body::Bytes::from_static(b"hello");
+            socket
+                .send(tungstenite::Message::Ping(payload.clone()))
+                .await
+                .unwrap();
+            assert_eq!(
+                socket.next().await.unwrap().unwrap(),
+                tungstenite::Message::Pong(payload)
+            );
+            ct.cancel();
+            // The HTTP upgrade succeeded, but there was no MCP initialize request.
+            assert!(socket.next().await.unwrap().unwrap().is_close());
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .expect("idle WebSocket should respond to ping and close on shutdown");
+    }
 }

@@ -11,8 +11,8 @@ use anyhow::{Context, Result};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::ValueEnum;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName};
 use http::Method;
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName};
 use rmcp::ServiceExt;
 use rmcp::transport::stdio_pipes;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -163,13 +163,19 @@ pub fn build_http_router(
     let message_path = normalize_route_path(&config.message_path, "/message");
     let ws_path = normalize_route_path(&config.ws_path, "/ws");
 
+    let keep_alive =
+        (config.sse_keep_alive_secs != 0).then(|| Duration::from_secs(config.sse_keep_alive_secs));
+
     let health = HealthResponse {
         status: "ok",
         server: "romcp",
         version: env!("CARGO_PKG_VERSION"),
         mode: config.mode.as_str(),
         endpoints: HealthEndpoints {
-            streamable_http: config.mode.enables_streamable_http().then(|| mcp_path.clone()),
+            streamable_http: config
+                .mode
+                .enables_streamable_http()
+                .then(|| mcp_path.clone()),
             sse: config.mode.enables_sse().then(|| sse_path.clone()),
             sse_message: config.mode.enables_sse().then(|| message_path.clone()),
             websocket: config.mode.enables_ws().then(|| ws_path.clone()),
@@ -188,11 +194,7 @@ pub fn build_http_router(
         let mut http_cfg = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(!config.stateless)
             .with_json_response(config.json_response)
-            .with_sse_keep_alive(if config.sse_keep_alive_secs > 0 {
-                Some(Duration::from_secs(config.sse_keep_alive_secs))
-            } else {
-                None
-            })
+            .with_sse_keep_alive(keep_alive)
             .with_cancellation_token(ct.child_token());
 
         if config.allow_all_hosts {
@@ -217,7 +219,12 @@ pub fn build_http_router(
         }
 
         if !config.allowed_origins.is_empty() {
-            http_cfg = http_cfg.with_allowed_origins(config.allowed_origins.clone());
+            http_cfg = http_cfg.with_allowed_origins(
+                config
+                    .allowed_origins
+                    .iter()
+                    .map(|origin| sdk_origin(origin)),
+            );
         }
 
         let factory_server = server.clone();
@@ -231,7 +238,8 @@ pub fn build_http_router(
     }
 
     if config.mode.enables_sse() {
-        let sse_state = LegacySseState::new(server.clone(), message_path.clone(), ct.child_token());
+        let sse_state = LegacySseState::new(server.clone(), message_path.clone(), ct.child_token())
+            .with_keep_alive(keep_alive);
         let sse_router = Router::new()
             .route(&sse_path, get(handle_sse_connect))
             .route(&message_path, post(handle_sse_message))
@@ -250,6 +258,24 @@ pub fn build_http_router(
     router.layer(build_cors_layer(&config.allowed_origins))
 }
 
+// rmcp 3.x treats a portless allowlist entry as any port. Our CORS list uses
+// browser origins, where an omitted HTTP(S) port means the scheme default.
+fn sdk_origin(raw: &str) -> String {
+    let raw = raw.trim();
+    if let Some((scheme, authority)) = raw.split_once("://")
+        && let Some(port) = match scheme.to_ascii_lowercase().as_str() {
+            "http" => Some(80),
+            "https" => Some(443),
+            _ => None,
+        }
+        && let Ok(parsed) = authority.parse::<http::uri::Authority>()
+        && parsed.host() == authority
+    {
+        return format!("{raw}:{port}");
+    }
+    raw.to_owned()
+}
+
 fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
     let mcp_session_id = HeaderName::from_static("mcp-session-id");
     let mcp_protocol_version = HeaderName::from_static("mcp-protocol-version");
@@ -264,21 +290,23 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
             mcp_session_id.clone(),
             mcp_protocol_version.clone(),
             last_event_id,
+            // Standard routing headers for clients using MCP 2026-07-28.
+            HeaderName::from_static("mcp-method"),
+            HeaderName::from_static("mcp-name"),
         ])
         .expose_headers([mcp_session_id, mcp_protocol_version]);
 
     if allowed_origins.is_empty() {
         cors.allow_origin(Any)
     } else {
-        let parsed: Vec<http::HeaderValue> = allowed_origins
+        // An explicitly configured list must never expand to Any, even if the
+        // caller builds the router directly with malformed configuration.
+        let parsed = allowed_origins
             .iter()
-            .filter_map(|o| http::HeaderValue::from_str(o.trim()).ok())
-            .collect();
-        if parsed.is_empty() {
-            cors.allow_origin(Any)
-        } else {
-            cors.allow_origin(AllowOrigin::list(parsed))
-        }
+            .map(|o| o.trim())
+            .filter(|o| !o.is_empty() && *o != "*")
+            .filter_map(|o| http::HeaderValue::from_str(o).ok());
+        cors.allow_origin(AllowOrigin::list(parsed))
     }
 }
 
@@ -303,12 +331,18 @@ pub async fn serve_http_listener(
 pub async fn run_server(server: RomcpServer, config: TransportConfig) -> Result<()> {
     match config.mode {
         TransportMode::Stdio => {
-            info!(version = env!("CARGO_PKG_VERSION"), "Starting romcp on stdio transport");
+            info!(
+                version = env!("CARGO_PKG_VERSION"),
+                "Starting romcp on stdio transport"
+            );
             let service = server.serve(stdio_pipes()).await?;
             service.waiting().await?;
             Ok(())
         }
-        TransportMode::StreamableHttp | TransportMode::Sse | TransportMode::Ws | TransportMode::Http => {
+        TransportMode::StreamableHttp
+        | TransportMode::Sse
+        | TransportMode::Ws
+        | TransportMode::Http => {
             let ct = spawn_shutdown_token();
             let listener = TcpListener::bind(config.bind)
                 .await
@@ -375,4 +409,72 @@ fn spawn_shutdown_token() -> CancellationToken {
     });
 
     ct
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdk_receives_exact_default_ports_for_browser_origins() {
+        for (input, expected) in [
+            ("https://client.example", "https://client.example:443"),
+            ("http://[::1]", "http://[::1]:80"),
+            ("https://client.example:443", "https://client.example:443"),
+            ("https://client.example:8443", "https://client.example:8443"),
+            ("http://localhost:*", "http://localhost:*"),
+            ("null", "null"),
+        ] {
+            assert_eq!(sdk_origin(input), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn cors_allows_explicit_origin_and_mcp_routing_headers() {
+        let origin = "https://client.example";
+        let ct = CancellationToken::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = RomcpServer::new().unwrap();
+        let config = TransportConfig {
+            mode: TransportMode::Http,
+            allowed_origins: vec![origin.to_owned()],
+            ..TransportConfig::default()
+        };
+        let token = ct.clone();
+        let task =
+            tokio::spawn(
+                async move { serve_http_listener(server, listener, &config, token).await },
+            );
+        let res = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
+            .request(Method::OPTIONS, format!("http://{addr}/mcp"))
+            .header("Origin", origin)
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "mcp-method, mcp-name")
+            .send()
+            .await
+            .unwrap();
+        ct.cancel();
+        task.await.unwrap().unwrap();
+        assert!(res.status().is_success());
+        assert_eq!(res.headers()["Access-Control-Allow-Origin"], origin);
+        let allowed: Vec<_> = res.headers()["Access-Control-Allow-Headers"]
+            .to_str()
+            .unwrap()
+            .split(',')
+            .map(str::trim)
+            .collect();
+        for header in [
+            "mcp-session-id",
+            "mcp-protocol-version",
+            "mcp-method",
+            "mcp-name",
+        ] {
+            assert!(allowed.contains(&header), "missing header: {header}");
+        }
+    }
 }
