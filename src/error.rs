@@ -11,7 +11,9 @@ pub enum AppError {
     #[error("not found: {0}")]
     NotFound(String),
 
-    #[error("disallowed URL (only create.roblox.com/docs and robloxapi.github.io/ref are permitted): {0}")]
+    #[error(
+        "disallowed URL (use create.roblox.com/docs or robloxapi.github.io/ref with no credentials or custom port): {0}"
+    )]
     DisallowedUrl(String),
 
     #[error("HTTP request failed for {url}: {source}")]
