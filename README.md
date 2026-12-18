@@ -104,7 +104,7 @@ The reference below describes the source revision. For prebuilt binaries, use th
 | `--json-response` | `ROMCP_JSON_RESPONSE` | `false` | Prefer `application/json` responses instead of SSE when running stateless Streamable HTTP. |
 | `--allowed-hosts <ALLOWED_HOSTS>` | `ROMCP_ALLOWED_HOSTS` | *(none)* | Additional allowed `Host` headers for Streamable HTTP DNS-rebinding protection (comma-separated). `localhost`, `127.0.0.1`, `::1`, and the `--bind` IP are always allowed by default. |
 | `--allow-all-hosts` | `ROMCP_ALLOW_ALL_HOSTS` | `false` | Disable `Host` header validation on Streamable HTTP. Prefer an explicit allowlist. |
-| `--allowed-origins <ALLOWED_ORIGINS>` | `ROMCP_ALLOWED_ORIGINS` | *(none)* | Allowed `Origin` headers for HTTP/Streamable HTTP CORS and Origin validation (comma-separated). When unset, CORS allows any origin. |
+| `--allowed-origins <ALLOWED_ORIGINS>` | `ROMCP_ALLOWED_ORIGINS` | *(none)* | Comma-separated browser origins for CORS and Streamable HTTP Origin checks. Use an exact origin without a path; include the port if non-default (for example, `http://localhost:5173`). When unset, CORS allows any origin. |
 | `--sse-keep-alive-secs <SECS>` | `ROMCP_SSE_KEEP_ALIVE_SECS` | `15` | Interval for SSE keep-alive comments on Streamable HTTP and legacy SSE (`0` disables comments). |
 
 ## Launch & Client Configuration Examples
