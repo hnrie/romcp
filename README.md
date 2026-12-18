@@ -410,4 +410,6 @@ To also check current upstream content across tools, resources, and transports, 
 cargo test --locked --test integration_live --test transports_live -- --ignored
 ```
 
+If the `docs_latest_features` tool or `roblox://docs/latest-features.json` returns HTTP 404, the upstream JSON feed is unavailable. For current human-readable changes, see [Roblox Creator Hub updates](https://create.roblox.com/docs/updates); that page is not a drop-in replacement for the JSON feed.
+
 The live suite needs HTTPS access to Roblox's documentation/search endpoints and the community API Reference. A site outage or changed upstream data can fail that suite independently of local MCP behavior. CI runs the default checks on Linux, macOS, and Windows, and the live suite separately on Ubuntu.
