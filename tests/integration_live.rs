@@ -1,3 +1,6 @@
+mod common;
+
+use common::romcp_command;
 use std::collections::HashSet;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -5,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -24,14 +27,12 @@ struct McpStdioClient {
 
 impl McpStdioClient {
     async fn spawn() -> Self {
-        let bin = env!("CARGO_BIN_EXE_romcp");
-        let mut child = Command::new(bin)
+        let mut child = romcp_command()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
-            .unwrap_or_else(|e| panic!("failed to spawn romcp binary at {bin}: {e}"));
+            .unwrap_or_else(|e| panic!("failed to spawn romcp binary: {e}"));
 
         let stdin = child.stdin.take().expect("child stdin piped");
         let stdout = child.stdout.take().expect("child stdout piped");
@@ -363,11 +364,10 @@ async fn mcp_handshake_and_catalog() {
         Some("romcp"),
         "unexpected serverInfo: {init}"
     );
-    assert!(
-        init["serverInfo"]["version"]
-            .as_str()
-            .is_some_and(|v| !v.is_empty()),
-        "serverInfo.version should be non-empty"
+    assert_eq!(
+        init["serverInfo"]["version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION")),
+        "serverInfo.version must match the running binary"
     );
     assert!(
         init["capabilities"]["tools"].is_object(),
@@ -496,11 +496,46 @@ async fn mcp_handshake_and_catalog() {
     client.shutdown().await;
 }
 
+/// A client making a bad request should receive a useful error and be able to
+/// continue using the same session. Neither request needs upstream data.
+#[tokio::test]
+async fn stdio_reports_input_errors_without_dropping_session() {
+    let (mut client, _) = McpStdioClient::spawn_and_initialize().await;
+    let err = client
+        .call_tool_expect_err("roblox_lookup", json!({ "symbol": "  " }))
+        .await;
+    assert!(
+        err.contains("symbol must not be empty"),
+        "missing diagnostic for an empty lookup: {err}"
+    );
+
+    let uri = "roblox://unknown";
+    let response = client
+        .request_raw("resources/read", Some(json!({ "uri": uri })))
+        .await;
+    let error = &response["error"];
+    assert_eq!(error["code"].as_i64(), Some(-32002), "{response}");
+    assert!(
+        error["message"].as_str().is_some_and(|m| m.contains(uri)),
+        "resource error did not identify the requested URI: {response}"
+    );
+
+    let catalog = client.list_tools().await;
+    assert!(
+        catalog["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "roblox_lookup")),
+        "session should still support catalog discovery"
+    );
+    client.shutdown().await;
+}
+
 // =============================================================================
 // 2. Live Creator Docs Tools
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn live_creator_docs_tools() {
     let (mut client, _) = McpStdioClient::spawn_and_initialize().await;
 
@@ -710,6 +745,7 @@ async fn live_creator_docs_tools() {
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn live_refdb_tools() {
     let (mut client, _) = McpStdioClient::spawn_and_initialize().await;
 
@@ -1109,6 +1145,7 @@ async fn live_refdb_tools() {
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn live_unified_and_url_tools() {
     let (mut client, _) = McpStdioClient::spawn_and_initialize().await;
 
@@ -1254,6 +1291,7 @@ async fn live_unified_and_url_tools() {
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn live_resources_read() {
     let (mut client, _) = McpStdioClient::spawn_and_initialize().await;
 

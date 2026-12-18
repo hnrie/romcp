@@ -1,3 +1,6 @@
+mod common;
+
+use common::romcp_command;
 use std::net::SocketAddr;
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -14,7 +17,6 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use tokio::net::UnixStream;
-use tokio::process::Command;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::connect_async;
@@ -32,6 +34,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn http_client() -> Client {
     Client::builder()
+        .no_proxy() // This client talks only to the loopback test listener.
         .timeout(REQUEST_TIMEOUT)
         .build()
         .expect("build reqwest client")
@@ -427,6 +430,7 @@ where
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn streamable_http_stateful_live() {
     let config = TransportConfig {
         mode: TransportMode::StreamableHttp,
@@ -558,6 +562,7 @@ async fn streamable_http_stateful_live() {
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn streamable_http_stateless_json_live() {
     let config = TransportConfig {
         mode: TransportMode::StreamableHttp,
@@ -655,6 +660,7 @@ async fn streamable_http_stateless_json_live() {
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn legacy_http_sse_live() {
     let config = TransportConfig {
         mode: TransportMode::Sse,
@@ -792,6 +798,7 @@ async fn legacy_http_sse_live() {
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn websocket_mcp_live() {
     let config = TransportConfig {
         mode: TransportMode::Ws,
@@ -888,6 +895,7 @@ async fn websocket_mcp_live() {
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn combined_http_all_transports_simultaneously_live() {
     let config = TransportConfig {
         mode: TransportMode::Http,
@@ -1138,6 +1146,7 @@ async fn combined_http_all_transports_simultaneously_live() {
 // =============================================================================
 
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn raw_tcp_transport_live() {
     let server = RomcpServer::new().expect("create RomcpServer");
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -1193,6 +1202,7 @@ async fn raw_tcp_transport_live() {
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "requires live Roblox documentation services"]
 async fn unix_domain_socket_transport_live() {
     let server = RomcpServer::new().expect("create RomcpServer");
     let socket_path = PathBuf::from(format!("/tmp/opencode/romcp-test-{}.sock", Uuid::new_v4()));
@@ -1260,10 +1270,8 @@ async fn unix_domain_socket_transport_live() {
 
 #[tokio::test]
 async fn cli_binary_help_and_http_mode() {
-    let bin = env!("CARGO_BIN_EXE_romcp");
-
     // 1. Check `--help` output
-    let help_out = Command::new(bin)
+    let help_out = romcp_command()
         .arg("--help")
         .output()
         .await
@@ -1274,30 +1282,42 @@ async fn cli_binary_help_and_http_mode() {
         help_out.status
     );
     let help_text = String::from_utf8(help_out.stdout).expect("UTF-8 --help stdout");
-    for expected in ["streamable-http", "sse", "ws", "http", "tcp", "unix", "stdio"] {
+    for expected in ["streamable-http", "sse", "ws", "http", "tcp", "stdio"] {
         assert!(
             help_text.contains(expected),
             "romcp --help output missing transport '{expected}':\n{help_text}"
         );
     }
 
-    // 2. Find an ephemeral free port and spawn `romcp --transport http --bind 127.0.0.1:<port>`
-    let port = {
-        let std_listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port probe");
-        std_listener.local_addr().expect("probe local_addr").port()
-    };
-    let bind_arg = format!("127.0.0.1:{port}");
-    let base = format!("http://{bind_arg}");
+    #[cfg(unix)]
+    assert!(help_text.contains("unix"), "missing Unix socket transport");
 
-    let mut child = Command::new(bin)
-        .args(["--transport", "http", "--bind", &bind_arg])
+    // Let romcp bind port 0 itself, so no other process can claim a probed port.
+    let mut child = romcp_command()
+        .args(["--transport", "http", "--bind", "127.0.0.1:0"])
+        .env("RUST_LOG", "romcp=info")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()
         .expect("spawn romcp --transport http");
+    let mut logs = BufReader::new(child.stderr.take().expect("piped stderr")).lines();
+    let addr: SocketAddr = timeout(Duration::from_secs(10), async {
+        while let Some(line) = logs.next_line().await.expect("read startup log") {
+            if let Some(addr) = line
+                .split_whitespace()
+                .find_map(|s| s.strip_prefix("local_addr="))
+            {
+                return addr.parse().expect("parse bound socket address");
+            }
+        }
+        panic!("romcp exited without reporting its bound address");
+    })
+    .await
+    .expect("timed out waiting for romcp to bind");
+    assert!(addr.ip().is_loopback());
+    assert_ne!(addr.port(), 0);
+    let base = format!("http://{addr}");
 
     let client = http_client();
 

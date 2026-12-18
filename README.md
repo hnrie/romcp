@@ -1,11 +1,21 @@
 # romcp
 
-`romcp` is a live Rust [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for Roblox development supporting **all MCP transports** out of the box—`stdio`, `streamable-http`, `sse`, `ws`, combined `http`, `tcp`, and `unix`. It queries two authoritative live documentation sources directly—no static bundled snapshots:
+Look up Roblox APIs and guides from an MCP client without opening Studio. `romcp` is a read-only Rust [Model Context Protocol](https://modelcontextprotocol.io) server. It reads the [official Creator Docs](https://create.roblox.com/docs) and the [community Roblox API Reference](https://robloxapi.github.io/ref/) on demand. It does not run Luau, edit places, or require a Roblox account.
 
-- **Official Roblox Creator Docs** (`https://create.roblox.com/docs`) — guides, Luau tutorials, Engine API reference pages, Open Cloud APIs, latest features, and deprecation tables.
-- **Roblox API Reference** (`https://robloxapi.github.io/ref/`) — structured Engine API database (`/ref/search.db`) covering 17,000+ classes, members, enums, types, security/thread-safety metadata, inheritance trees, and historical changelogs (2011–2026).
+## Quickstart: local stdio
 
-All 15 tools are read-only, idempotent, and expose structured JSON output schemas.
+1. Download the archive for your OS and CPU from [Releases](https://github.com/hnrie/romcp/releases), check its [checksum](#prebuilt-binaries-github-releases), and extract it. Run the extracted executable with `--version` (for example, `./romcp --version` or `.\romcp.exe --version` in PowerShell).
+2. Point your MCP client at the **absolute path to the extracted executable**. For OpenCode V2, for example:
+
+   ```sh
+   opencode mcp add romcp -- "/absolute/path/to/romcp"
+   opencode mcp list
+   ```
+
+   The client starts the local process and should list `romcp` as connected. Other clients: [stdio configuration examples](#1-stdio-default--local-mcp-clients). No port or API key is needed.
+3. Ask your client: **“Use romcp to look up TweenService:Create and show its parameters.”** The corresponding tool is `roblox_lookup` with `{"symbol":"TweenService:Create"}`. Catalog discovery works without the upstream sites; retrieving the documentation needs outbound HTTPS.
+
+If the executable seems to hang when launched alone, that is expected: the default stdio server waits for MCP messages from a client. Use `--help` for the CLI options, not an interactive prompt.
 
 ## Supported MCP Transports
 
@@ -19,7 +29,7 @@ All 15 tools are read-only, idempotent, and expose structured JSON output schema
 | `tcp` | Raw TCP JSON-RPC | Multi-client newline-delimited JSON-RPC over TCP | Lightweight LAN/container IPC without HTTP overhead |
 | `unix` *(Unix only)* | Unix domain socket JSON-RPC | Multi-client newline-delimited JSON-RPC over local socket | Fast local multi-client IPC on Linux/macOS |
 
-All HTTP modes (`streamable-http`, `sse`, `ws`, `http`) also expose `GET /health`, returning JSON with the active mode and enabled endpoint paths, and support graceful shutdown on `SIGINT`/`SIGTERM`.
+All HTTP modes (`streamable-http`, `sse`, `ws`, `http`) also expose `GET /health`, returning JSON with the active mode and enabled endpoint paths, and support graceful shutdown on interrupt (and `SIGTERM` on Unix).
 
 ## Prebuilt Binaries (GitHub Releases)
 
@@ -30,14 +40,21 @@ Cross-platform release archives and `SHA256SUMS.txt` checksums are built and pub
 - macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) — `.tar.gz`
 - Windows (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`) — `.zip`
 
-Download from https://github.com/hnrie/romcp/releases and verify with `sha256sum -c SHA256SUMS.txt`.
+Download the archive **and its matching `.sha256` file** from the same release. In the download directory, validate the archive before extracting it (substitute your exact filename):
+
+```sh
+# Example: v0.1.0, Linux x86_64 glibc. On macOS use shasum -a 256 -c instead.
+sha256sum -c romcp-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+```
+
+On Windows, calculate the digest with `Get-FileHash .\archive.zip -Algorithm SHA256` in PowerShell and compare it with the first field in the matching `.zip.sha256` file. A mismatch means you should not run the download.
 
 ## Build & Run
 
-Requires a Rust toolchain supporting Rust Edition 2024 (`rustc` 1.85+).
+Build from a checkout with the current stable Rust toolchain (the toolchain used in CI).
 
 ```bash
-cargo build --release
+cargo build --release --locked
 ```
 
 This produces the standalone MCP server binary at:
@@ -70,13 +87,15 @@ RUST_LOG=romcp=debug ./target/release/romcp
 
 ## CLI Flags & Environment Variables
 
-Every CLI option can also be set via its corresponding `ROMCP_*` environment variable.
+Run `romcp --transport http --check-config` to validate the selected transport's flags and environment without binding a socket or fetching documentation. This checks configuration syntax, not port availability or upstream connectivity. `--check-config` is available when building this revision from source; older release binaries may not have it.
+
+The reference below describes the source revision. For prebuilt binaries, use the README included in the archive for version-specific behavior. Transport options can also be set via the corresponding `ROMCP_*` environment variables.
 
 | Flag | Environment Variable | Default | Description |
 | --- | --- | --- | --- |
 | `-t, --transport <TRANSPORT>` | `ROMCP_TRANSPORT` | `stdio` | Transport mode: `stdio`, `streamable-http`, `sse`, `ws`, `http`, `tcp`, or `unix` (Unix only). |
 | `-b, --bind <BIND>` | `ROMCP_BIND` | `127.0.0.1:8080` | Bind address (`IP:port`) for `streamable-http`, `sse`, `ws`, `http`, and `tcp` transports. |
-| `--socket <SOCKET>` | `ROMCP_SOCKET` | `/tmp/romcp.sock` | Socket file path for `--transport unix`. Stale socket files are removed on startup and cleaned up on exit. |
+| `--socket <SOCKET>` | `ROMCP_SOCKET` | `/tmp/romcp.sock` | Socket file path for `--transport unix`. The server refuses to replace an existing path. See the [Unix socket example](#unix-domain-socket-linux--macos). |
 | `--mcp-path <MCP_PATH>` | `ROMCP_MCP_PATH` | `/mcp` | Mount path for the Streamable HTTP endpoint. |
 | `--sse-path <SSE_PATH>` | `ROMCP_SSE_PATH` | `/sse` | Mount path for the legacy HTTP+SSE event stream endpoint. |
 | `--message-path <MESSAGE_PATH>` | `ROMCP_MESSAGE_PATH` | `/message` | Mount path for the legacy HTTP+SSE client `POST` message endpoint. |
@@ -84,9 +103,9 @@ Every CLI option can also be set via its corresponding `ROMCP_*` environment var
 | `--stateless` | `ROMCP_STATELESS` | `false` | Run Streamable HTTP in pure stateless mode (disables `Mcp-Session-Id` legacy session mode). |
 | `--json-response` | `ROMCP_JSON_RESPONSE` | `false` | Prefer `application/json` responses instead of SSE when running stateless Streamable HTTP. |
 | `--allowed-hosts <ALLOWED_HOSTS>` | `ROMCP_ALLOWED_HOSTS` | *(none)* | Additional allowed `Host` headers for Streamable HTTP DNS-rebinding protection (comma-separated). `localhost`, `127.0.0.1`, `::1`, and the `--bind` IP are always allowed by default. |
-| `--allow-all-hosts` | `ROMCP_ALLOW_ALL_HOSTS` | `false` | Disable `Host` header validation on Streamable HTTP (useful behind reverse proxies or in Docker). |
+| `--allow-all-hosts` | `ROMCP_ALLOW_ALL_HOSTS` | `false` | Disable `Host` header validation on Streamable HTTP. Prefer an explicit allowlist. |
 | `--allowed-origins <ALLOWED_ORIGINS>` | `ROMCP_ALLOWED_ORIGINS` | *(none)* | Allowed `Origin` headers for HTTP/Streamable HTTP CORS and Origin validation (comma-separated). When unset, CORS allows any origin. |
-| `--sse-keep-alive-secs <SECS>` | `ROMCP_SSE_KEEP_ALIVE_SECS` | `15` | SSE keep-alive interval in seconds for Streamable HTTP (`0` disables keep-alive comments). |
+| `--sse-keep-alive-secs <SECS>` | `ROMCP_SSE_KEEP_ALIVE_SECS` | `15` | Interval for SSE keep-alive comments on Streamable HTTP and legacy SSE (`0` disables comments). |
 
 ## Launch & Client Configuration Examples
 
@@ -94,18 +113,18 @@ Replace `/absolute/path/to/romcp/target/release/romcp` with your actual binary p
 
 ### 1. Stdio (Default — Local MCP Clients)
 
-#### OpenCode (`opencode.json`)
+#### OpenCode V2 (`opencode.json`)
+
+[OpenCode V2](https://opencode.ai/docs/mcp-servers/) expects server entries under `mcp.servers`; it connects by default.
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "romcp": {
-      "type": "local",
-      "command": ["/absolute/path/to/romcp/target/release/romcp"],
-      "enabled": true,
-      "environment": {
-        "RUST_LOG": "warn,romcp=info"
+    "servers": {
+      "romcp": {
+        "type": "local",
+        "command": ["/absolute/path/to/romcp/target/release/romcp"]
       }
     }
   }
@@ -169,16 +188,17 @@ Or start in stateless JSON response mode (no session state, returns `application
 ./target/release/romcp --transport streamable-http --bind 127.0.0.1:8080 --stateless --json-response
 ```
 
-#### OpenCode (`opencode.json`) — Remote Streamable HTTP
+#### OpenCode V2 (`opencode.json`) — Remote Streamable HTTP
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "romcp": {
-      "type": "remote",
-      "url": "http://127.0.0.1:8080/mcp",
-      "enabled": true
+    "servers": {
+      "romcp": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8080/mcp"
+      }
     }
   }
 }
@@ -287,6 +307,8 @@ Both socket transports accept multiple concurrent clients using newline-delimite
 ./target/release/romcp --transport unix --socket /tmp/romcp.sock
 ```
 
+If startup reports that the path exists, use a different `--socket` path, or stop the process that owns that socket. After an unclean exit, remove the socket only after confirming it is stale and no server is listening there. For shared machines, choose a path in a private, user-owned directory.
+
 You can test or bridge a socket endpoint locally with `socat`, for example:
 
 ```bash
@@ -295,17 +317,9 @@ socat STDIO UNIX-CONNECT:/tmp/romcp.sock
 
 ### 7. Docker & Reverse Proxy Notes
 
-- **DNS-rebinding protection (`Host` header):** On Streamable HTTP (`/mcp`), `romcp` automatically allows `localhost`, `127.0.0.1`, `::1`, and the `--bind` IP address. When running behind a reverse proxy (Nginx, Caddy, Traefik) or inside Docker:
-  - Prefer explicitly allowlisting your public hostname(s):
-    ```bash
-    ./target/release/romcp --transport http --bind 0.0.0.0:8080 \
-      --allowed-hosts mcp.example.com,romcp.internal
-    ```
-  - Or disable `Host` header checks if your proxy already enforces host routing:
-    ```bash
-    ROMCP_TRANSPORT=http ROMCP_BIND=0.0.0.0:8080 ROMCP_ALLOW_ALL_HOSTS=true ./target/release/romcp
-    ```
-- **CORS & `Origin` validation:** All HTTP modes attach a CORS layer allowing `GET`, `POST`, `DELETE`, and `OPTIONS`, allowing `Accept`, `Authorization`, `Content-Type`, `Mcp-Session-Id`, `Mcp-Protocol-Version`, and `Last-Event-Id`, and exposing `Mcp-Session-Id` and `Mcp-Protocol-Version` so browser-based MCP clients can read the session ID. Restrict origins in production with `--allowed-origins`:
+- **Network access:** Use stdio or keep the listener on loopback for local clients. There is no built-in user authentication: if you expose it beyond the machine, restrict access with an authenticated TLS reverse proxy or a private network. Do not expose the raw TCP socket publicly.
+- **Host validation:** For Streamable HTTP behind a proxy, allowlist the hostname it forwards (`--allowed-hosts mcp.example.com`). Neither a Host allowlist nor CORS authenticates a client.
+- **CORS & `Origin` validation:** All HTTP modes attach a CORS layer allowing `GET`, `POST`, `DELETE`, and `OPTIONS`, allowing `Accept`, `Authorization`, `Content-Type`, `Mcp-Session-Id`, `Mcp-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, and `Last-Event-Id`, and exposing `Mcp-Session-Id` and `Mcp-Protocol-Version` so browser-based MCP clients can read the session ID. Restrict origins in production with `--allowed-origins`:
   ```bash
   ./target/release/romcp --transport http --bind 0.0.0.0:8080 \
     --allowed-hosts mcp.example.com \
@@ -345,6 +359,10 @@ socat STDIO UNIX-CONNECT:/tmp/romcp.sock
 | `ref_get_updates` | Fetch live Engine API update changelogs and diffs from `robloxapi.github.io/ref/updates` (recent RSS/HTML or 2011–2026 archives), filterable by version, entity, and action. | `year` (`2011..=2026`), `version`, `entity`, `action` (e.g. `Added`, `Removed`, `Changed`), `include_diffs`, `limit` (default `10`, max `200`), `max_changes_per_update` (default `50`) |
 | `ref_stats` | Return live entity counts and known vocabularies (tags, security levels, thread safety levels, value categories) from `/ref/search.db`. | `force_refresh` |
 
+`ref_search` also accepts a qualified enum name (for example, `Enum.Material`) or item (`Enum.Material.Plastic`), case-insensitively. A `roblox_lookup` partial result can identify the parent class or enum without confirming the requested member; check `resolved_as` and `notes` before using it as evidence that a member exists.
+
+When a Creator Docs page has repeated headings, use the anchor returned in its outline (for example, `#usage-1`) as the `docs_get_page` section to select that occurrence.
+
 ## MCP Resources Reference
 
 ### Static Resources (6)
@@ -378,10 +396,18 @@ socat STDIO UNIX-CONNECT:/tmp/romcp.sock
 
 ## Running Tests
 
-Run the full unit and live integration test suite (covering all tools, resources, and transports) with:
+Run the default unit, CLI, and local MCP protocol tests:
 
-```bash
-cargo test
+```sh
+cargo test --locked
 ```
 
-> **Note:** Integration tests in `tests/integration_live.rs` make live requests to `create.roblox.com` and `robloxapi.github.io`, so network access is required when running the full suite.
+This starts real local processes and loopback listeners, but does not contact Roblox. Cargo may need to download locked dependencies on the first build; after `cargo fetch --locked`, use `cargo test --locked --offline` to disable registry access too.
+
+To also check current upstream content across tools, resources, and transports, run the explicitly ignored live tests:
+
+```sh
+cargo test --locked --test integration_live --test transports_live -- --ignored
+```
+
+The live suite needs HTTPS access to Roblox's documentation/search endpoints and the community API Reference. A site outage or changed upstream data can fail that suite independently of local MCP behavior. CI runs the default checks on Linux, macOS, and Windows, and the live suite separately on Ubuntu.

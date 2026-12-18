@@ -13,6 +13,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
 
 jobs:
   check-and-test:
@@ -47,15 +48,13 @@ jobs:
           }
 
       - name: Check all targets (warnings denied)
-        env:
-          RUSTFLAGS: "-D warnings"
         run: cargo check --all-targets --locked
 
       - name: Run Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Run unit tests
-        run: cargo test --lib --locked
+      - name: Run unit and local MCP binary tests
+        run: cargo test --locked
 
   live-integration:
     name: Live Integration Tests (All Transports)
@@ -71,6 +70,4 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run live MCP stdio & all-transports integration tests
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: cargo test --test integration_live --test transports_live --locked
+        run: cargo test --test integration_live --test transports_live --locked -- --ignored
