@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">romcp | Roblox docs in your MCP workflow</title>
+  <desc id="desc">The romcp identity beside an illustrated stack of three folded reference sheets. A read-only Rust documentation server.</desc>
+  <rect width="1280" height="640" fill="#101827"/>
+  <g aria-hidden="true" transform="translate(62 39) scale(0.87)">
+    <rect x="3" y="3" width="58" height="58" rx="14" fill="#101827"/>
+    <path d="M32 45L13 35V15L29 23V38 M32 45L51 35V24 M35 23L45 18" fill="none" stroke="#F5F7FA" stroke-width="3.75" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="51" cy="14" r="3.5" fill="#63F2C2"/>
+  </g>
+  <text x="132" y="75" fill="#A9B6CA" font-family="'Liberation Mono', 'Courier New', monospace" font-size="20" font-weight="400" letter-spacing="1">DOCUMENTATION SERVER</text>
+  <text x="1206" y="75" fill="#A9B6CA" font-family="'Liberation Mono', 'Courier New', monospace" font-size="19" font-weight="400" letter-spacing="1" text-anchor="end">REF / 01</text>
+  <path aria-hidden="true" d="M72 115L1208 115" fill="none" stroke="#A9B6CA" stroke-opacity="0.25"/>
+  <g id="wordmark" transform="translate(74 159) scale(2.88)" aria-label="romcp" fill="#F5F7FA" fill-rule="evenodd">
+    <path id="letter-r" d="M0 13H5.8V18.2C7.8 14.5 11.5 12.5 16.3 12.5H18V18.2H15.4C9.5 18.2 6 22 6 28V42H0Z"/>
+    <path id="letter-o" d="M35.4 12.5C44 12.5 49.9 18.6 49.9 27.6S44 42.6 35.4 42.6 20.9 36.6 20.9 27.6 26.8 12.5 35.4 12.5ZM35.4 17.9C30.3 17.9 27 21.6 27 27.6S30.3 37.2 35.4 37.2 43.8 33.5 43.8 27.6 40.5 17.9 35.4 17.9Z"/>
+    <path id="letter-m" d="M55 13H60.8V16.6C62.5 14 65.4 12.5 69.2 12.5 73.5 12.5 76.2 14.1 77.9 17.4 80.1 14.2 83.4 12.5 87.7 12.5 94.4 12.5 98.2 16.8 98.2 24.6V42H92.2V25.1C92.2 20.2 90.2 18 86.4 18 82.2 18 79.5 21.4 79.5 26.5V42H73.5V25.1C73.5 20.2 71.5 18 67.8 18 63.6 18 61 21.4 61 26.5V42H55Z"/>
+    <path id="letter-c" d="M128.9 18.5 124.5 21.8C122.7 19.2 120.5 17.9 117.5 17.9 112.3 17.9 109 21.8 109 27.6S112.3 37.2 117.5 37.2C120.6 37.2 123 35.7 124.8 33.2L129.1 36.5C126.6 40.4 122.5 42.6 117.3 42.6 108.7 42.6 102.9 36.5 102.9 27.6S108.8 12.5 117.3 12.5C122.4 12.5 126.3 14.5 128.9 18.5Z"/>
+    <path id="letter-p" d="M134 13H139.8V16.5C142.1 13.9 145.2 12.5 149.1 12.5 157.1 12.5 162.2 18.5 162.2 27.6S157.1 42.6 149.1 42.6C145.3 42.6 142.2 41.2 140 38.6V52.5H134ZM148 17.9C143.1 17.9 139.8 21.7 139.8 27.6S143.1 37.2 148 37.2 156.1 33.5 156.1 27.6 152.9 17.9 148 17.9Z"/>
+  </g>
+  <text x="74" y="365" fill="#F5F7FA" font-family="Arial, Helvetica, sans-serif" font-size="48" font-weight="400" letter-spacing="-1.3">Roblox docs in your</text>
+  <text x="74" y="421" fill="#F5F7FA" font-family="Arial, Helvetica, sans-serif" font-size="48" font-weight="400" letter-spacing="-1.3">MCP workflow</text>
+  <!-- Axonometric reference sheets, drawn in local page coordinates back to front. -->
+  <g aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="matrix(.96 .5 -1 .517 1008 261)">
+      <path d="M0 0H164L200 36V240H0Z" fill="#101827" stroke="#A9B6CA" stroke-width="1.5" stroke-opacity="0.48"/>
+      <path d="M18 209H72M18 218H49" fill="none" stroke="#A9B6CA" stroke-opacity=".7" stroke-width="2"/>
+      <path d="M181 120V201" fill="none" stroke="#A9B6CA" stroke-opacity=".4" stroke-width="1.3"/>
+    </g>
+    <g transform="matrix(.96 .5 -1 .517 1008 204)">
+      <path d="M0 0H164L200 36V240H0Z" fill="#101827" stroke="#A9B6CA" stroke-width="1.5" stroke-opacity="0.48"/>
+      <path d="M18 209H72M18 218H49" fill="none" stroke="#A9B6CA" stroke-opacity=".7" stroke-width="2"/>
+      <path d="M181 120V201" fill="none" stroke="#A9B6CA" stroke-opacity=".4" stroke-width="1.3"/>
+    </g>
+    <g transform="matrix(.96 .5 -1 .517 1008 147)">
+      <path d="M0 0H164L200 36V240H0Z" fill="#101827" stroke="#F5F7FA" stroke-width="2.1" stroke-opacity="1"/>
+      <path d="M164 0V36H200" fill="none" stroke="#F5F7FA" stroke-width="1.6"/>
+      <path d="M19 21H58" fill="none" stroke="#63F2C2" stroke-width="4.5"/>
+      <path d="M19 68H151M19 82H110" fill="none" stroke="#F5F7FA" stroke-width="4"/>
+      <path d="M19 126H179" fill="none" stroke="#A9B6CA" stroke-width="1.3" stroke-opacity=".75"/>
+      <path d="M37 159H154M37 183H122" fill="none" stroke="#A9B6CA" stroke-width="2.7"/>
+      <circle cx="23" cy="159" r="3.7" fill="#63F2C2"/>
+      <circle cx="23" cy="183" r="3.7" fill="none" stroke="#A9B6CA" stroke-width="1.7"/>
+    </g>
+  </g>
+  <path aria-hidden="true" d="M72 526L1208 526" fill="none" stroke="#A9B6CA" stroke-opacity="0.32"/>
+  <rect x="75" y="560" width="8" height="16" rx="1" fill="#63F2C2"/>
+  <text x="99" y="576" fill="#A9B6CA" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="400" letter-spacing="0">Read-only Rust server</text>
+  <text x="1206" y="576" fill="#A9B6CA" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="400" letter-spacing="0" text-anchor="end">Creator Docs + API Reference</text>
+</svg>

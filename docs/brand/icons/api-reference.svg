@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" role="img">
+  <title>API reference</title>
+  <g stroke="currentColor" fill="none" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 4.5h4.5A5.5 5.5 0 0 1 12 7a5.5 5.5 0 0 1 4.5-2.5H21v14.25h-4.5A6.75 6.75 0 0 0 12 21a6.75 6.75 0 0 0-4.5-2.25H3z"/>
+    <path d="M12 7v13.5M15.75 9h2M15.75 12.5h2"/>
+  </g>
+</svg>

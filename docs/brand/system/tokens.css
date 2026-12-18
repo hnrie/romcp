@@ -1,0 +1,63 @@
+/* romcp / Reference signal. Opt in with data-romcp-theme="light" or "dark". */
+[data-romcp-theme] {
+  --romcp-ink: #101827;
+  --romcp-paper: #F5F7FA;
+  --romcp-mint: #63F2C2;
+  --romcp-slate: #A9B6CA;
+  --romcp-blue: #2459A2;
+  --romcp-graphite: #526174;
+
+  --romcp-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --romcp-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  --romcp-size-display: clamp(2.5rem, 2rem + 3vw, 4.5rem);
+  --romcp-size-heading: 1.5rem;
+  --romcp-size-body: 1rem;
+  --romcp-size-label: 0.8125rem;
+  --romcp-leading-display: 1.05;
+  --romcp-leading-heading: 1.2;
+  --romcp-leading-body: 1.55;
+  --romcp-leading-label: 1.4;
+  --romcp-weight-regular: 400;
+  --romcp-weight-strong: 600;
+  --romcp-weight-display: 700;
+  --romcp-tracking-display: -0.035em;
+  --romcp-tracking-label: 0.04em;
+
+  --romcp-space-1: 0.25rem;
+  --romcp-space-2: 0.5rem;
+  --romcp-space-3: 0.75rem;
+  --romcp-space-4: 1rem;
+  --romcp-space-6: 1.5rem;
+  --romcp-space-8: 2rem;
+  --romcp-space-12: 3rem;
+  --romcp-space-16: 4rem;
+  --romcp-radius: 0.25rem;
+  --romcp-measure: 64ch;
+  --romcp-rule: 1px;
+  --romcp-focus-width: 2px;
+  --romcp-focus-offset: 3px;
+}
+
+[data-romcp-theme="light"] {
+  color-scheme: light;
+  --romcp-canvas: var(--romcp-paper);
+  --romcp-text: var(--romcp-ink);
+  --romcp-muted: var(--romcp-graphite);
+  --romcp-link: var(--romcp-blue);
+  --romcp-focus: var(--romcp-blue);
+  --romcp-keyline: var(--romcp-graphite);
+  --romcp-highlight: var(--romcp-mint);
+  --romcp-on-highlight: var(--romcp-ink);
+}
+
+[data-romcp-theme="dark"] {
+  color-scheme: dark;
+  --romcp-canvas: var(--romcp-ink);
+  --romcp-text: var(--romcp-paper);
+  --romcp-muted: var(--romcp-slate);
+  --romcp-link: var(--romcp-mint);
+  --romcp-focus: var(--romcp-mint);
+  --romcp-keyline: var(--romcp-slate);
+  --romcp-highlight: var(--romcp-mint);
+  --romcp-on-highlight: var(--romcp-ink);
+}

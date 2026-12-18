@@ -1,6 +1,14 @@
 # romcp
 
-Look up Roblox APIs and guides from an MCP client without opening Studio. `romcp` is a read-only Rust [Model Context Protocol](https://modelcontextprotocol.io) server. It reads the [official Creator Docs](https://create.roblox.com/docs) and the [community Roblox API Reference](https://robloxapi.github.io/ref/) on demand. It does not run Luau, edit places, or require a Roblox account.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/marks/wordmark-on-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/marks/wordmark-on-light.svg">
+  <img src="docs/brand/marks/wordmark-on-light.svg" width="242" height="64" alt="romcp: an open book with a signal dot beside the project name">
+</picture>
+
+Look up Roblox APIs and guides from an MCP client without opening Studio. `romcp` is an independent, read-only Rust [Model Context Protocol](https://modelcontextprotocol.io) server. It reads the [official Creator Docs](https://create.roblox.com/docs) and the [community Roblox API Reference](https://robloxapi.github.io/ref/) on demand. It does not run Luau, edit places, or require a Roblox account.
+
+[Brand assets and usage](docs/brand/README.md)
 
 ## Quickstart: local stdio
 
