@@ -14,7 +14,8 @@ use url::Url;
 
 use crate::error::{AppError, AppResult};
 use crate::http::{
-    CREATOR_DOCS_BASE, CREATOR_DOCS_ORIGIN, CREATOR_SEARCH_API, LiveHttpClient, paginate_text,
+    AllowedSource, CREATOR_DOCS_BASE, CREATOR_DOCS_ORIGIN, CREATOR_SEARCH_API, LiveHttpClient,
+    paginate_text, validate_allowed_url,
 };
 
 pub use markdown::{
@@ -65,10 +66,7 @@ pub fn normalize_docs_path(input: &str) -> AppResult<(String, Option<String>)> {
         } else {
             trimmed.to_string()
         };
-        let parsed = Url::parse(&candidate)
-            .map_err(|e| AppError::InvalidInput(format!("invalid docs URL '{input}': {e}")))?;
-
-        validate_creator_docs_url(&parsed)?;
+        let parsed = canonical_creator_docs_url(&candidate)?;
 
         let frag = parsed
             .fragment()
@@ -109,8 +107,10 @@ pub fn normalize_docs_path(input: &str) -> AppResult<(String, Option<String>)> {
     path = path.trim_matches('/');
 
     // Strip trailing `.md` (case-insensitive)
-    if path.len() >= 3 && path[path.len() - 3..].eq_ignore_ascii_case(".md") {
-        path = &path[..path.len() - 3];
+    if let Some((stem, ext)) = path.rsplit_once('.')
+        && ext.eq_ignore_ascii_case("md")
+    {
+        path = stem;
     }
 
     path = path.trim_matches('/');
@@ -130,25 +130,18 @@ fn strip_prefix_segment_ci<'a>(path: &'a str, segment: &str) -> Option<&'a str> 
     if trimmed.eq_ignore_ascii_case(segment) {
         return Some("");
     }
-    if trimmed.len() > segment.len()
-        && trimmed[..segment.len()].eq_ignore_ascii_case(segment)
-        && trimmed.as_bytes()[segment.len()] == b'/'
-    {
-        return Some(trimmed[segment.len() + 1..].trim_start_matches('/'));
-    }
-    None
+    let (prefix, rest) = trimmed.split_once('/')?;
+    prefix
+        .eq_ignore_ascii_case(segment)
+        .then(|| rest.trim_start_matches('/'))
 }
 
-fn validate_creator_docs_url(url: &Url) -> AppResult<()> {
-    if url.scheme() != "https" && url.scheme() != "http" {
-        return Err(AppError::DisallowedUrl(url.to_string()));
-    }
-    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    let path = url.path();
-    if host == "create.roblox.com" && (path == "/docs" || path.starts_with("/docs/")) {
-        Ok(())
+fn canonical_creator_docs_url(raw: &str) -> AppResult<Url> {
+    let (url, source) = validate_allowed_url(raw)?;
+    if source == AllowedSource::CreatorDocs {
+        Ok(url)
     } else {
-        Err(AppError::DisallowedUrl(url.to_string()))
+        Err(AppError::DisallowedUrl(url.origin().ascii_serialization()))
     }
 }
 
@@ -690,26 +683,28 @@ impl CreatorDocsClient {
             };
 
         let (frontmatter, body) = parse_frontmatter(&raw_markdown);
-        let headings = extract_headings(body);
-
-        let target_section = params
+        let outline = markdown::MarkdownOutline::parse(body);
+        let explicit_section = params
             .section
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or(url_fragment.as_deref());
-
-        let (section_matched, effective_text) = match target_section {
-            Some(target) => match extract_section(body, target) {
-                Some(sec) => (Some(target.to_string()), sec),
-                None => (None, body.to_string()),
-            },
-            None => (None, body.to_string()),
+            .filter(|s| !s.is_empty());
+        let selected = explicit_section
+            .or(url_fragment.as_deref())
+            .and_then(|target| {
+                outline
+                    .section(target, explicit_section.is_none())
+                    .map(|text| (target, text))
+            });
+        let (section_matched, effective_text) = match selected {
+            Some((target, section)) => (Some(target.to_string()), section),
+            None => (None, body),
         };
 
         let offset = params.offset.unwrap_or(0);
         let max_chars = params.max_chars.unwrap_or(DEFAULT_MAX_CHARS);
-        let (content, total_chars, truncated) = paginate_text(&effective_text, offset, max_chars);
+        let (content, total_chars, truncated) = paginate_text(effective_text, offset, max_chars);
+        let headings = outline.into_headings();
 
         Ok(DocsPageOutput {
             path: normalized_path,
@@ -1022,10 +1017,7 @@ impl CreatorDocsClient {
         max_chars: usize,
         force_refresh: bool,
     ) -> AppResult<DocsFetchUrlOutput> {
-        validate_creator_docs_url(url)?;
-
-        let mut normalized_url = url.clone();
-        let _ = normalized_url.set_scheme("https");
+        let normalized_url = canonical_creator_docs_url(url.as_str())?;
         let requested_url = normalized_url.to_string();
 
         let path_lower = normalized_url.path().to_ascii_lowercase();
@@ -1544,6 +1536,67 @@ mod tests {
             docs_md_url("scripting/events/remote"),
             "https://create.roblox.com/docs/scripting/events/remote.md"
         );
+    }
+
+    #[test]
+    fn normalizes_multilingual_doc_paths() {
+        for path in ["hướng-dẫn", "đồ", "日本語", "docs/đồ.MD"] {
+            let expected = path.trim_start_matches("docs/").trim_end_matches(".MD");
+            assert_eq!(
+                normalize_docs_path(path).unwrap(),
+                (expected.to_string(), None)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn get_page_selects_and_paginates_the_requested_outline_entry_offline() {
+        let body =
+            "# Guide\n## Usage\nFirst.\n~~~\n## Usage\n~~~\n## Usage\nMột lần.\n## usage-1\nThird.";
+        let markdown = format!("---\ntitle: Guide\n---\n{body}");
+        let http = LiveHttpClient::new().unwrap();
+        http.seed_text(&docs_md_url("test/guide"), "text/markdown", &markdown)
+            .await;
+        let client = CreatorDocsClient::new(http);
+        let params = DocsPageParams {
+            path_or_url: "/docs/test/guide#usage-1".to_owned(),
+            ..Default::default()
+        };
+        let page = client
+            .get_page(DocsPageParams {
+                offset: Some("## Usage\n".chars().count()),
+                max_chars: Some(3),
+                ..params.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.source_format, "markdown");
+        assert_eq!(page.frontmatter["title"], "Guide");
+        assert_eq!(page.headings.len(), 4); // Not the pseudo-heading in the fenced example.
+        assert_eq!(page.section_matched.as_deref(), Some("usage-1"));
+        assert_eq!(page.content, "Một");
+        assert_eq!(page.total_chars, "## Usage\nMột lần.".chars().count());
+        assert!(page.truncated);
+
+        // An explicit, unhashed title still takes precedence over the URL fragment.
+        let explicit = client
+            .get_page(DocsPageParams {
+                section: Some("usage-1".to_owned()),
+                ..params.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(explicit.content, "## usage-1\nThird.");
+
+        let missing = client
+            .get_page(DocsPageParams {
+                section: Some("Unknown".to_owned()),
+                ..params
+            })
+            .await
+            .unwrap();
+        assert_eq!(missing.section_matched, None);
+        assert_eq!(missing.content, body);
     }
 
     #[test]

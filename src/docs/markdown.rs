@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use htmd::HtmlToMarkdown;
@@ -356,119 +356,134 @@ pub fn slugify_heading(title: &str) -> String {
     slug
 }
 
-/// Extracts all ATX Markdown headings (`#` through `######`) while skipping fenced code blocks.
-pub fn extract_headings(md: &str) -> Vec<MarkdownHeading> {
-    let mut headings = Vec::new();
-    let mut fence = None;
-
-    for line in md.lines() {
-        if update_fence_state(&mut fence, line) {
-            continue;
-        }
-        if let Some((level, title)) = parse_atx_heading(line) {
-            let anchor = slugify_heading(&title);
-            headings.push(MarkdownHeading {
-                level,
-                title,
-                anchor,
-            });
-        }
-    }
-
-    headings
+/// A page outline and its byte offsets, built in one fence-aware scan. Section slices
+/// borrow from the original text so pagination need not clone an entire page.
+pub(super) struct MarkdownOutline<'a> {
+    body: &'a str,
+    headings: Vec<MarkdownHeading>,
+    starts: Vec<usize>,
 }
 
-/// Extracts a section starting at the heading matching `target` up to (but not including)
-/// the next heading of equal or higher level (smaller or equal `#` count), skipping fenced
-/// code blocks.
-///
-/// Matching supports:
-/// 1. Exact heading title (or link-stripped title)
-/// 2. Case-insensitive heading title
-/// 3. Slugified anchor match
-/// 4. Symbol suffix after `.` or `:` (e.g., `Create` matches `### Method: TweenService:Create`
-///    or `### TweenService:Create`, and `one` matches `### Vector3.one`)
-pub fn extract_section(md: &str, target: &str) -> Option<String> {
-    let normalized_target = target.trim().trim_start_matches('#').trim();
-    if normalized_target.is_empty() {
-        return None;
-    }
-
-    #[derive(Debug)]
-    struct HeadingSpan {
-        start: usize,
-        level: u8,
-        title: String,
-        plain: String,
-        anchor: String,
-    }
-
-    let mut spans = Vec::new();
-    let mut fence = None;
-    let mut offset = 0usize;
-
-    for line in md.split_inclusive('\n') {
-        let is_fenced = update_fence_state(&mut fence, line);
-        if !is_fenced && let Some((level, title)) = parse_atx_heading(line) {
-            let plain = strip_heading_formatting(&title);
-            let anchor = slugify_heading(&title);
-            spans.push(HeadingSpan {
-                start: offset,
-                level,
-                title,
-                plain,
-                anchor,
-            });
+impl<'a> MarkdownOutline<'a> {
+    pub(super) fn parse(body: &'a str) -> Self {
+        let mut headings = Vec::new();
+        let mut starts = Vec::new();
+        let mut anchors = HashMap::new();
+        let mut fence = None;
+        let mut offset = 0;
+        for line in body.split_inclusive('\n') {
+            if !update_fence_state(&mut fence, line)
+                && let Some((level, title)) = parse_atx_heading(line)
+            {
+                let anchor = unique_anchor(slugify_heading(&title), &mut anchors);
+                headings.push(MarkdownHeading {
+                    level,
+                    title,
+                    anchor,
+                });
+                starts.push(offset);
+            }
+            offset += line.len();
         }
-        offset += line.len();
+        Self {
+            body,
+            headings,
+            starts,
+        }
     }
 
-    if spans.is_empty() {
-        return None;
+    pub(super) fn into_headings(self) -> Vec<MarkdownHeading> {
+        self.headings
     }
 
-    let target_slug = slugify_heading(normalized_target);
-    let target_sym = normalized_target.trim_end_matches("()");
-    let target_suffix = symbol_suffix(target_sym);
+    pub(super) fn section(&self, target: &str, is_fragment: bool) -> Option<&'a str> {
+        let target = target.trim();
+        let prefer_anchor = is_fragment || target.starts_with('#');
+        let target = target.trim_start_matches('#').trim();
+        if target.is_empty() {
+            return None;
+        }
 
-    // Score matches by specificity (lower rank = better match).
-    let mut best_match: Option<(u8, usize)> = None;
-    for (idx, span) in spans.iter().enumerate() {
-        let rank = if span.title == normalized_target || span.plain == normalized_target {
-            Some(0)
-        } else if span.title.eq_ignore_ascii_case(normalized_target)
-            || span.plain.eq_ignore_ascii_case(normalized_target)
-        {
-            Some(1)
-        } else if !target_slug.is_empty() && span.anchor == target_slug {
-            Some(2)
-        } else if matches_symbol(&span.plain, target_sym, target_suffix) {
-            Some(3)
-        } else {
-            None
-        };
-
-        if let Some(r) = rank
-            && best_match.is_none_or(|(best_r, _)| r < best_r)
-        {
-            best_match = Some((r, idx));
-            if r == 0 {
-                break;
+        let target_slug = slugify_heading(target);
+        let target_sym = target.trim_end_matches("()");
+        let target_suffix = symbol_suffix(target_sym);
+        let mut best = None;
+        for (idx, heading) in self.headings.iter().enumerate() {
+            let plain = strip_heading_formatting(&heading.title);
+            let rank = if prefer_anchor && heading.anchor == target {
+                0
+            } else if heading.title == target || plain == target {
+                1
+            } else if heading.title.eq_ignore_ascii_case(target)
+                || plain.eq_ignore_ascii_case(target)
+            {
+                2
+            } else if !target_slug.is_empty() && heading.anchor == target_slug {
+                3
+            } else if plain.split_once(": ").is_some_and(|(_, member)| {
+                member
+                    .trim()
+                    .trim_end_matches("()")
+                    .eq_ignore_ascii_case(target_sym)
+            }) {
+                4
+            } else if matches_symbol_suffix(&plain, target_sym, target_suffix) {
+                5
+            } else {
+                continue;
+            };
+            if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+                best = Some((rank, idx));
+                if rank == 0 || (rank == 1 && !prefer_anchor) {
+                    break;
+                }
             }
         }
+
+        let (_, idx) = best?;
+        let level = self.headings[idx].level;
+        let end = self.headings[idx + 1..]
+            .iter()
+            .zip(&self.starts[idx + 1..])
+            .find(|(h, _)| h.level <= level)
+            .map_or(self.body.len(), |(_, &pos)| pos);
+        Some(self.body[self.starts[idx]..end].trim_end())
     }
+}
 
-    let (_, matched_idx) = best_match?;
-    let start_byte = spans[matched_idx].start;
-    let target_level = spans[matched_idx].level;
+// The counter is the next suffix to try. Remember generated names as well, since a
+// literal "Usage-1" heading can otherwise collide with the second "Usage" heading.
+fn unique_anchor(mut base: String, used: &mut HashMap<String, usize>) -> String {
+    if base.is_empty() {
+        base.push_str("section");
+    }
+    let Some(mut n) = used.get(&base).copied() else {
+        used.insert(base.clone(), 1);
+        return base;
+    };
+    loop {
+        let candidate = format!("{base}-{n}");
+        n += 1;
+        if let std::collections::hash_map::Entry::Vacant(entry) = used.entry(candidate.clone()) {
+            entry.insert(1);
+            used.insert(base, n);
+            return candidate;
+        }
+    }
+}
 
-    let end_byte = spans[matched_idx + 1..]
-        .iter()
-        .find(|h| h.level <= target_level)
-        .map(|h| h.start)
-        .unwrap_or(md.len());
+/// Extracts ATX headings outside code fences, with unique anchors in document order.
+pub fn extract_headings(md: &str) -> Vec<MarkdownHeading> {
+    MarkdownOutline::parse(md).into_headings()
+}
 
-    Some(md[start_byte..end_byte].trim_end().to_string())
+/// Extracts a heading and its subsections, up to the next heading of equal or higher
+/// level. Accepts titles, outline anchors, and Roblox symbol names. An explicit
+/// `#anchor` selects that outline entry even if another heading has the same title.
+pub fn extract_section(md: &str, target: &str) -> Option<String> {
+    MarkdownOutline::parse(md)
+        .section(target, false)
+        .map(str::to_owned)
 }
 
 fn symbol_suffix(s: &str) -> &str {
@@ -479,16 +494,8 @@ fn symbol_suffix(s: &str) -> &str {
         .trim_end_matches("()")
 }
 
-fn matches_symbol(heading_plain: &str, target_sym: &str, target_suffix: &str) -> bool {
+fn matches_symbol_suffix(heading_plain: &str, target_sym: &str, target_suffix: &str) -> bool {
     let trimmed = heading_plain.trim().trim_end_matches("()");
-
-    // Handle headings like `Method: TweenService:Create` or `Property: BasePart.Position`
-    if let Some((_, after_kind)) = trimmed.split_once(": ") {
-        let after_kind = after_kind.trim().trim_end_matches("()");
-        if after_kind.eq_ignore_ascii_case(target_sym) {
-            return true;
-        }
-    }
 
     // Match the trailing member name after `.` or `:`
     if trimmed.contains(['.', ':']) {
@@ -681,6 +688,34 @@ Inherited stuff.
         assert!(by_anchor.contains("Inherited stuff."));
 
         assert!(extract_section(md, "DoesNotExist").is_none());
+    }
+
+    #[test]
+    fn resolves_every_outline_anchor_including_collisions() {
+        let md = "## Usage\nFirst.\n## Usage\nSecond.\n## usage-1\nThird.\n## Usage\nFourth.";
+        let headings = extract_headings(md);
+        let anchors: Vec<_> = headings.iter().map(|h| h.anchor.as_str()).collect();
+        assert_eq!(anchors, ["usage", "usage-1", "usage-1-1", "usage-2"]);
+        for (heading, text) in headings
+            .iter()
+            .zip(["First.", "Second.", "Third.", "Fourth."])
+        {
+            assert!(
+                extract_section(md, &format!("#{}", heading.anchor))
+                    .is_some_and(|section| section.ends_with(text))
+            );
+        }
+    }
+
+    #[test]
+    fn qualified_member_precedes_an_unrelated_suffix() {
+        let md = "### Method: Foo:Create\nFoo.\n### Method: Bar:Create\nBar.";
+        assert!(
+            extract_section(md, "Bar:Create()")
+                .unwrap()
+                .ends_with("Bar.")
+        );
+        assert!(extract_section(md, "Create").unwrap().ends_with("Foo."));
     }
 
     #[test]
