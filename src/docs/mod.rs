@@ -77,7 +77,14 @@ pub fn normalize_docs_path(input: &str) -> AppResult<(String, Option<String>)> {
         let (before_hash, frag) = match trimmed.split_once('#') {
             Some((p, f)) => {
                 let f = f.trim();
-                (p, if f.is_empty() { None } else { Some(f.to_string()) })
+                (
+                    p,
+                    if f.is_empty() {
+                        None
+                    } else {
+                        Some(f.to_string())
+                    },
+                )
             }
             None => (trimmed, None),
         };
@@ -273,7 +280,9 @@ impl DocsIndexKind {
             DocsIndexKind::All => "https://create.roblox.com/docs/llms.txt",
             DocsIndexKind::Engine => "https://create.roblox.com/docs/reference/engine/llms.txt",
             DocsIndexKind::Cloud => "https://create.roblox.com/docs/cloud/llms.txt",
-            DocsIndexKind::Deprecated => "https://create.roblox.com/docs/reference/engine/deprecated.md",
+            DocsIndexKind::Deprecated => {
+                "https://create.roblox.com/docs/reference/engine/deprecated.md"
+            }
         }
     }
 
@@ -647,40 +656,43 @@ impl CreatorDocsClient {
         let md_url = docs_md_url(&normalized_path);
         let force_refresh = params.force_refresh.unwrap_or(false);
 
-        let (raw_markdown, source_format) =
-            match self.http.get_cached(&md_url, DOCS_PAGE_TTL, force_refresh).await {
-                Ok(resp) => {
-                    let text = resp.text();
-                    if is_html_content_type(resp.content_type.as_deref())
-                        || looks_like_html_document(&text)
-                    {
-                        debug!(%md_url, "direct .md returned HTML; falling back to HTML page");
-                        self.fetch_html_page_as_markdown(&page_url, force_refresh)
-                            .await?
-                    } else {
-                        (text, "markdown".to_string())
-                    }
-                }
-                Err(AppError::NotFound(_)) => {
-                    debug!(%md_url, "direct .md returned 404; falling back to HTML page");
+        let (raw_markdown, source_format) = match self
+            .http
+            .get_cached(&md_url, DOCS_PAGE_TTL, force_refresh)
+            .await
+        {
+            Ok(resp) => {
+                let text = resp.text();
+                if is_html_content_type(resp.content_type.as_deref())
+                    || looks_like_html_document(&text)
+                {
+                    debug!(%md_url, "direct .md returned HTML; falling back to HTML page");
                     self.fetch_html_page_as_markdown(&page_url, force_refresh)
                         .await?
+                } else {
+                    (text, "markdown".to_string())
                 }
-                Err(primary_err) => {
-                    warn!(
-                        error = %primary_err,
-                        %md_url,
-                        "direct .md fetch failed; attempting HTML fallback"
-                    );
-                    match self
-                        .fetch_html_page_as_markdown(&page_url, force_refresh)
-                        .await
-                    {
-                        Ok(res) => res,
-                        Err(_) => return Err(primary_err),
-                    }
+            }
+            Err(AppError::NotFound(_)) => {
+                debug!(%md_url, "direct .md returned 404; falling back to HTML page");
+                self.fetch_html_page_as_markdown(&page_url, force_refresh)
+                    .await?
+            }
+            Err(primary_err) => {
+                warn!(
+                    error = %primary_err,
+                    %md_url,
+                    "direct .md fetch failed; attempting HTML fallback"
+                );
+                match self
+                    .fetch_html_page_as_markdown(&page_url, force_refresh)
+                    .await
+                {
+                    Ok(res) => res,
+                    Err(_) => return Err(primary_err),
                 }
-            };
+            }
+        };
 
         let (frontmatter, body) = parse_frontmatter(&raw_markdown);
         let outline = markdown::MarkdownOutline::parse(body);
@@ -850,9 +862,7 @@ impl CreatorDocsClient {
 
     /// Discovers (and caches) the current Next.js `buildId` from `https://create.roblox.com/docs`.
     pub async fn discover_build_id(&self, force_refresh: bool) -> AppResult<String> {
-        if !force_refresh
-            && let Some(cached) = self.build_id.read().await.clone()
-        {
+        if !force_refresh && let Some(cached) = self.build_id.read().await.clone() {
             return Ok(cached);
         }
 
@@ -926,9 +936,8 @@ impl CreatorDocsClient {
             }
         };
 
-        let (build_id, source_url, json) = self
-            .fetch_next_data(&resolved_path, force_refresh)
-            .await?;
+        let (build_id, source_url, json) =
+            self.fetch_next_data(&resolved_path, force_refresh).await?;
 
         let page_props = json.get("pageProps").ok_or_else(|| {
             AppError::parse(&source_url, "missing pageProps in Next.js JSON payload")
@@ -972,7 +981,10 @@ impl CreatorDocsClient {
             .and_then(|p| p.get("data"))
             .cloned()
             .ok_or_else(|| {
-                AppError::parse(&source_url, "missing pageProps.data in Next.js JSON payload")
+                AppError::parse(
+                    &source_url,
+                    "missing pageProps.data in Next.js JSON payload",
+                )
             })?;
 
         let title = data
@@ -987,9 +999,7 @@ impl CreatorDocsClient {
             .get("type")
             .and_then(Value::as_str)
             .map(ToString::to_string);
-        let has_api_reference = data
-            .get("apiReference")
-            .is_some_and(|v| !v.is_null());
+        let has_api_reference = data.get("apiReference").is_some_and(|v| !v.is_null());
 
         Ok(DocsStructuredPageOutput {
             url: docs_html_url(&normalized_path),
@@ -1322,11 +1332,7 @@ fn resolve_index_url(raw_target: &str) -> String {
 }
 
 fn parse_deprecated_table_row(line: &str, category: &str) -> Option<DocsIndexEntry> {
-    let cols: Vec<&str> = line
-        .trim_matches('|')
-        .split('|')
-        .map(str::trim)
-        .collect();
+    let cols: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
     if cols.len() < 4 {
         return None;
     }
@@ -1528,10 +1534,7 @@ mod tests {
             normalize_docs_path("https://create.roblox.com/docs/").unwrap(),
             (String::new(), None)
         );
-        assert_eq!(
-            docs_md_url(""),
-            "https://create.roblox.com/docs/llms.txt"
-        );
+        assert_eq!(docs_md_url(""), "https://create.roblox.com/docs/llms.txt");
         assert_eq!(
             docs_md_url("scripting/events/remote"),
             "https://create.roblox.com/docs/scripting/events/remote.md"

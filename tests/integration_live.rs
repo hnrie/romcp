@@ -168,9 +168,7 @@ impl McpStdioClient {
         let resp = self.request_raw(method, params).await;
         if let Some(err) = resp.get("error") {
             let stderr = self.stderr_buf.lock().await.clone();
-            panic!(
-                "JSON-RPC request '{method}' returned error: {err}\nstderr:\n{stderr}"
-            );
+            panic!("JSON-RPC request '{method}' returned error: {err}\nstderr:\n{stderr}");
         }
         resp.get("result")
             .cloned()
@@ -269,7 +267,11 @@ impl McpStdioClient {
             .and_then(|arr| arr.first())
             .and_then(|item| item.get("text"))
             .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("tool '{name}' returned neither structuredContent nor text content: {result}"));
+            .unwrap_or_else(|| {
+                panic!(
+                    "tool '{name}' returned neither structuredContent nor text content: {result}"
+                )
+            });
 
         serde_json::from_str(text).unwrap_or_else(|e| {
             panic!("tool '{name}' text content was not valid JSON ({e}): {text}")
@@ -288,9 +290,7 @@ impl McpStdioClient {
         {
             return result.to_string();
         }
-        panic!(
-            "expected tool '{name}' with args {arguments} to fail, but it succeeded: {resp}"
-        );
+        panic!("expected tool '{name}' with args {arguments} to fail, but it succeeded: {resp}");
     }
 
     async fn shutdown(mut self) {
@@ -935,10 +935,7 @@ async fn live_refdb_tools() {
     );
     for sample in code_samples {
         let code = sample.as_str().expect("code sample must be string");
-        assert!(
-            !code.trim().is_empty(),
-            "code sample must not be empty"
-        );
+        assert!(!code.trim().is_empty(), "code sample must not be empty");
         // Verify Chroma line-number gutter garbage (e.g. `1\n2\n3\n4` or `12345`) was stripped cleanly.
         let lines: Vec<&str> = code.lines().collect();
         let leading_number_only_lines = lines
@@ -990,7 +987,9 @@ async fn live_refdb_tools() {
         .expect("Material items must be array");
     assert!(mat_items.len() > 20);
     assert!(
-        mat_items.iter().any(|i| i["name"].as_str() == Some("Plastic")),
+        mat_items
+            .iter()
+            .any(|i| i["name"].as_str() == Some("Plastic")),
         "Enum.Material should contain Plastic"
     );
     assert!(
@@ -1154,7 +1153,10 @@ async fn live_unified_and_url_tools() {
         .call_tool("roblox_lookup", json!({ "symbol": "Humanoid" }))
         .await;
     assert_eq!(humanoid["resolved_as"].as_str(), Some("class"));
-    assert_eq!(humanoid["ref_class"]["class"]["name"].as_str(), Some("Humanoid"));
+    assert_eq!(
+        humanoid["ref_class"]["class"]["name"].as_str(),
+        Some("Humanoid")
+    );
     assert!(
         humanoid["docs_page"]["content"]
             .as_str()
@@ -1189,7 +1191,10 @@ async fn live_unified_and_url_tools() {
         .call_tool("roblox_lookup", json!({ "symbol": "Enum.Material" }))
         .await;
     assert_eq!(enum_mat["resolved_as"].as_str(), Some("enum"));
-    assert_eq!(enum_mat["ref_enum"]["enum"]["name"].as_str(), Some("Material"));
+    assert_eq!(
+        enum_mat["ref_enum"]["enum"]["name"].as_str(),
+        Some("Material")
+    );
     assert!(
         enum_mat["docs_page"]["content"]
             .as_str()
@@ -1202,7 +1207,10 @@ async fn live_unified_and_url_tools() {
         .call_tool("roblox_lookup", json!({ "symbol": "Vector3" }))
         .await;
     assert_eq!(vec3["resolved_as"].as_str(), Some("datatype"));
-    assert_eq!(vec3["ref_type_usage"]["type_name"].as_str(), Some("Vector3"));
+    assert_eq!(
+        vec3["ref_type_usage"]["type_name"].as_str(),
+        Some("Vector3")
+    );
     assert!(
         vec3["docs_page"]["content"]
             .as_str()
@@ -1234,9 +1242,7 @@ async fn live_unified_and_url_tools() {
         .await;
     assert_eq!(cloud_url["source"].as_str(), Some("creator_docs"));
     assert!(
-        cloud_url["content"]
-            .as_str()
-            .is_some_and(|c| c.len() > 100),
+        cloud_url["content"].as_str().is_some_and(|c| c.len() > 100),
         "roblox_fetch_url(create.roblox.com/docs/cloud) returned empty/short content"
     );
 
@@ -1266,8 +1272,7 @@ async fn live_unified_and_url_tools() {
         )
         .await;
     assert!(
-        err_example.to_ascii_lowercase().contains("disallowed")
-            || err_example.contains("-32602"),
+        err_example.to_ascii_lowercase().contains("disallowed") || err_example.contains("-32602"),
         "expected disallowed URL rejection for example.com, got: {err_example}"
     );
 

@@ -97,9 +97,7 @@ pub fn extract_chroma_code(chroma_div: ElementRef<'_>) -> Option<String> {
     static CODE_SEL: OnceLock<Selector> = OnceLock::new();
     static PRE_SEL: OnceLock<Selector> = OnceLock::new();
 
-    let cells: Vec<ElementRef<'_>> = chroma_div
-        .select(sel("td._lntd", &LNTD_SEL))
-        .collect();
+    let cells: Vec<ElementRef<'_>> = chroma_div.select(sel("td._lntd", &LNTD_SEL)).collect();
 
     let code_container = if cells.len() >= 2 {
         cells[1]
@@ -258,11 +256,17 @@ fn extract_diff_value(row_el: ElementRef<'_>) -> Option<String> {
     static COL_VALUE_SEL: OnceLock<Selector> = OnceLock::new();
     static API_NONE_SEL: OnceLock<Selector> = OnceLock::new();
 
-    let val_el = row_el.select(sel("span.col-value", &COL_VALUE_SEL)).next()?;
+    let val_el = row_el
+        .select(sel("span.col-value", &COL_VALUE_SEL))
+        .next()?;
     let text = normalize_ws(&val_el.text().collect::<String>());
     if !text.is_empty() {
         Some(text)
-    } else if val_el.select(sel("span.api-none", &API_NONE_SEL)).next().is_some() {
+    } else if val_el
+        .select(sel("span.api-none", &API_NONE_SEL))
+        .next()
+        .is_some()
+    {
         Some("(none)".to_owned())
     } else {
         None
@@ -296,7 +300,9 @@ fn collect_li_own_text(el: ElementRef<'_>, out: &mut String) {
         match child.value() {
             Node::Text(t) => out.push_str(t),
             Node::Element(elem) => {
-                if elem.name() == "ul" || has_class(elem, "diff-values") || has_class(elem, "picture")
+                if elem.name() == "ul"
+                    || has_class(elem, "diff-values")
+                    || has_class(elem, "picture")
                 {
                     continue;
                 }
@@ -313,7 +319,8 @@ fn extract_own_entity_link(li: ElementRef<'_>) -> Option<String> {
     for child in li.children() {
         if let Some(child_el) = ElementRef::wrap(child) {
             let elem = child_el.value();
-            if elem.name() == "a" && has_class(elem, "entity-link")
+            if elem.name() == "a"
+                && has_class(elem, "entity-link")
                 && let Some(href) = elem.attr("href")
             {
                 return Some(absolutize_ref_url(href));
@@ -327,7 +334,8 @@ fn extract_own_history_tag_href(li: ElementRef<'_>) -> Option<String> {
     for child in li.children() {
         if let Some(child_el) = ElementRef::wrap(child) {
             let elem = child_el.value();
-            if elem.name() == "a" && has_class(elem, "history-tag")
+            if elem.name() == "a"
+                && has_class(elem, "history-tag")
                 && let Some(href) = elem.attr("href")
             {
                 return Some(absolutize_ref_url(href));
@@ -639,7 +647,11 @@ fn collect_update_changes_from_ul(ul: ElementRef<'_>, out: &mut Vec<RefUpdateCha
         let text = normalize_ws(&raw_text);
 
         if !text.is_empty() {
-            let action = text.split_whitespace().next().unwrap_or_default().to_owned();
+            let action = text
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
             out.push(RefUpdateChange {
                 action,
                 text,
@@ -685,14 +697,17 @@ pub fn parse_updates_html(html: &str) -> Vec<RefUpdateEntry> {
 
     let mut entries = Vec::with_capacity(sections.len());
     for sec in sections {
-        let published_at = sec.select(sel("time[datetime]", &TIME_SEL)).next().map(|t| {
-            t.value()
-                .attr("datetime")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| normalize_ws(&t.text().collect::<String>()))
-        });
+        let published_at = sec
+            .select(sel("time[datetime]", &TIME_SEL))
+            .next()
+            .map(|t| {
+                t.value()
+                    .attr("datetime")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| normalize_ws(&t.text().collect::<String>()))
+            });
 
         let version = sec
             .select(sel("span.version", &VERSION_SEL))

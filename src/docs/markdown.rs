@@ -187,9 +187,7 @@ fn parse_yaml_scalar(raw: &str) -> Value {
         return Value::String(String::new());
     }
 
-    if let Some(inner) = trimmed
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
         && trimmed.len() >= 2
     {
         return Value::String(unescape_double_quoted(inner));
@@ -304,8 +302,7 @@ fn parse_atx_heading(line: &str) -> Option<(u8, String)> {
     // Strip optional closing ATX hashes (`## Title ##`)
     let without_trailing_hashes = title.trim_end_matches('#');
     if without_trailing_hashes.len() < title.len()
-        && (without_trailing_hashes.is_empty()
-            || without_trailing_hashes.ends_with([' ', '\t']))
+        && (without_trailing_hashes.is_empty() || without_trailing_hashes.ends_with([' ', '\t']))
     {
         title = without_trailing_hashes.trim();
     }
@@ -325,10 +322,7 @@ fn markdown_link_regex() -> &'static Regex {
 /// Removes inline Markdown link syntax and formatting characters from a heading title.
 pub fn strip_heading_formatting(title: &str) -> String {
     let without_links = markdown_link_regex().replace_all(title, "$1");
-    without_links
-        .replace('`', "")
-        .trim()
-        .to_string()
+    without_links.replace('`', "").trim().to_string()
 }
 
 /// Converts a Markdown heading title into a URL-friendly slug anchor.
@@ -592,10 +586,7 @@ Hello world.
 ";
         let (fm, body) = parse_frontmatter(md);
         assert_eq!(fm.get("name"), Some(&json!("TweenService")));
-        assert_eq!(
-            fm.get("last_updated"),
-            Some(&json!("2026-11-24T23:57:26Z"))
-        );
+        assert_eq!(fm.get("last_updated"), Some(&json!("2026-11-24T23:57:26Z")));
         assert_eq!(fm.get("inherits"), Some(&json!(["Instance", "Object"])));
         assert_eq!(fm.get("tags"), Some(&json!(["NotCreatable", "Service"])));
         assert_eq!(fm.get("deprecated"), Some(&json!(false)));

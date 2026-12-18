@@ -14,9 +14,9 @@ use romcp::transport::socket;
 use romcp::transport::{TransportConfig, TransportMode, serve_http_listener};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use tokio::net::UnixStream;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::connect_async;
@@ -42,7 +42,11 @@ fn http_client() -> Client {
 
 async fn spawn_http_server(
     mut config: TransportConfig,
-) -> (SocketAddr, CancellationToken, JoinHandle<anyhow::Result<()>>) {
+) -> (
+    SocketAddr,
+    CancellationToken,
+    JoinHandle<anyhow::Result<()>>,
+) {
     let server = RomcpServer::new().expect("create RomcpServer");
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -52,9 +56,8 @@ async fn spawn_http_server(
 
     let ct = CancellationToken::new();
     let task_ct = ct.clone();
-    let handle = tokio::spawn(async move {
-        serve_http_listener(server, listener, &config, task_ct).await
-    });
+    let handle =
+        tokio::spawn(async move { serve_http_listener(server, listener, &config, task_ct).await });
 
     (addr, ct, handle)
 }
@@ -164,7 +167,9 @@ fn extract_tool_json(resp: &Value, expected_id: u64, tool_name: &str) -> Value {
         .and_then(|item| item.get("text"))
         .and_then(Value::as_str)
         .unwrap_or_else(|| {
-            panic!("tool '{tool_name}' returned neither structuredContent nor text content: {result}")
+            panic!(
+                "tool '{tool_name}' returned neither structuredContent nor text content: {result}"
+            )
         });
     serde_json::from_str(text)
         .unwrap_or_else(|e| panic!("tool '{tool_name}' text was not valid JSON ({e}): {text}"))
@@ -218,9 +223,7 @@ async fn parse_streamable_http_response(
             .into_iter()
             .find(|v| v.get("result").is_some() || v.get("error").is_some())
             .unwrap_or_else(|| {
-                panic!(
-                    "no JSON-RPC response message found in SSE body (status={status}):\n{body}"
-                )
+                panic!("no JSON-RPC response message found in SSE body (status={status}):\n{body}")
             });
 
         (status, headers, json_msg)
@@ -370,9 +373,8 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> NdjsonClient<R, W> {
             if trimmed.is_empty() {
                 continue;
             }
-            let val: Value = serde_json::from_str(trimmed).unwrap_or_else(|e| {
-                panic!("invalid JSON on NDJSON stream ({e}): {trimmed:?}")
-            });
+            let val: Value = serde_json::from_str(trimmed)
+                .unwrap_or_else(|e| panic!("invalid JSON on NDJSON stream ({e}): {trimmed:?}"));
             assert_eq!(
                 val.get("jsonrpc").and_then(Value::as_str),
                 Some("2.0"),
@@ -385,12 +387,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> NdjsonClient<R, W> {
     }
 }
 
-async fn ws_request<S, R>(
-    sink: &mut S,
-    stream: &mut R,
-    payload: &Value,
-    expected_id: u64,
-) -> Value
+async fn ws_request<S, R>(sink: &mut S, stream: &mut R, payload: &Value, expected_id: u64) -> Value
 where
     S: futures::Sink<WsMessage, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
     R: futures::Stream<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin,
@@ -455,7 +452,10 @@ async fn streamable_http_stateful_live() {
         .expect("parse /health JSON");
     assert_eq!(health["status"].as_str(), Some("ok"));
     assert_eq!(health["mode"].as_str(), Some("streamable-http"));
-    assert_eq!(health["endpoints"]["streamable_http"].as_str(), Some("/mcp"));
+    assert_eq!(
+        health["endpoints"]["streamable_http"].as_str(),
+        Some("/mcp")
+    );
 
     // POST /mcp initialize
     let init_resp = client
@@ -704,10 +704,7 @@ async fn legacy_http_sse_live() {
         "unexpected endpoint URI: {}",
         first.data
     );
-    let advertised_session_id = first
-        .data
-        .trim_start_matches("/message?sessionId=")
-        .trim();
+    let advertised_session_id = first.data.trim_start_matches("/message?sessionId=").trim();
     assert!(
         Uuid::parse_str(advertised_session_id).is_ok(),
         "endpoint sessionId should be a valid UUID, got: {advertised_session_id}"
@@ -831,7 +828,13 @@ async fn websocket_mcp_live() {
     let (mut sink, mut stream) = ws_stream.split();
 
     // initialize
-    let init_msg = ws_request(&mut sink, &mut stream, &initialize_payload(1, "2025-03-26"), 1).await;
+    let init_msg = ws_request(
+        &mut sink,
+        &mut stream,
+        &initialize_payload(1, "2025-03-26"),
+        1,
+    )
+    .await;
     let init_res = assert_jsonrpc_ok(&init_msg, 1, "ws initialize");
     assert_eq!(init_res["serverInfo"]["name"].as_str(), Some("romcp"));
 
@@ -929,9 +932,15 @@ async fn combined_http_all_transports_simultaneously_live() {
     let health: Value = health_resp.json().await.expect("parse /health JSON");
     assert_eq!(health["status"].as_str(), Some("ok"));
     assert_eq!(health["mode"].as_str(), Some("http"));
-    assert_eq!(health["endpoints"]["streamable_http"].as_str(), Some("/mcp"));
+    assert_eq!(
+        health["endpoints"]["streamable_http"].as_str(),
+        Some("/mcp")
+    );
     assert_eq!(health["endpoints"]["sse"].as_str(), Some("/sse"));
-    assert_eq!(health["endpoints"]["sse_message"].as_str(), Some("/message"));
+    assert_eq!(
+        health["endpoints"]["sse_message"].as_str(),
+        Some("/message")
+    );
     assert_eq!(health["endpoints"]["websocket"].as_str(), Some("/ws"));
 
     // Verify CORS preflight OPTIONS /mcp
@@ -939,7 +948,10 @@ async fn combined_http_all_transports_simultaneously_live() {
         .request(reqwest::Method::OPTIONS, format!("{base}/mcp"))
         .header("Origin", "https://example.com")
         .header("Access-Control-Request-Method", "POST")
-        .header("Access-Control-Request-Headers", "content-type, mcp-session-id")
+        .header(
+            "Access-Control-Request-Headers",
+            "content-type, mcp-session-id",
+        )
         .send()
         .await
         .expect("OPTIONS /mcp");
@@ -1107,7 +1119,13 @@ async fn combined_http_all_transports_simultaneously_live() {
         Some("mcp")
     );
     let (mut ws_sink, mut ws_rx) = ws_stream.split();
-    let ws_init = ws_request(&mut ws_sink, &mut ws_rx, &initialize_payload(20, "2025-03-26"), 20).await;
+    let ws_init = ws_request(
+        &mut ws_sink,
+        &mut ws_rx,
+        &initialize_payload(20, "2025-03-26"),
+        20,
+    )
+    .await;
     assert_eq!(
         assert_jsonrpc_ok(&ws_init, 20, "combined WS init")["serverInfo"]["name"].as_str(),
         Some("romcp")
@@ -1156,9 +1174,8 @@ async fn raw_tcp_transport_live() {
 
     let ct = CancellationToken::new();
     let task_ct = ct.clone();
-    let handle = tokio::spawn(async move {
-        socket::serve_tcp_listener(server, listener, task_ct).await
-    });
+    let handle =
+        tokio::spawn(async move { socket::serve_tcp_listener(server, listener, task_ct).await });
 
     let stream = timeout(Duration::from_secs(5), TcpStream::connect(addr))
         .await
