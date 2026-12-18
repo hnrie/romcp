@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0). Leave empty to use v<Cargo.toml version>."
+        description: "Filename-safe v-prefixed tag (e.g. v0.1.0). Leave empty to use v<Cargo.toml version>."
         required: false
         type: string
       prerelease:
@@ -40,22 +40,30 @@ jobs:
 
       - name: Resolve tag and version
         id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         shell: bash
         run: |
           set -euo pipefail
           crate_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
-          if [[ "${{ github.event_name }}" == "push" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             tag="${GITHUB_REF_NAME}"
             prerelease="false"
             if [[ "$tag" == *-* ]]; then
               prerelease="true"
             fi
           else
-            tag="${{ inputs.tag }}"
+            tag="$INPUT_TAG"
             if [[ -z "$tag" ]]; then
               tag="v${crate_version}"
             fi
-            prerelease="${{ inputs.prerelease }}"
+            prerelease="$INPUT_PRERELEASE"
+          fi
+          # This value becomes a Git tag, workflow output, and archive filename.
+          if ! [[ "$tag" =~ ^v[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || ! git check-ref-format "refs/tags/$tag"; then
+            echo "::error::Expected a filename-safe release tag starting with v (e.g. v0.1.0)."
+            exit 1
           fi
           version="${tag#v}"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
@@ -185,11 +193,12 @@ jobs:
 
       - name: Package archive (Unix .tar.gz)
         if: matrix.archive == 'tar.gz'
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          tag="${{ needs.prepare.outputs.tag }}"
-          name="romcp-${tag}-${{ matrix.target }}"
+          name="romcp-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
           cp "target/${{ matrix.target }}/release/romcp" "dist/${name}/romcp"
           chmod +x "dist/${name}/romcp"
@@ -205,11 +214,12 @@ jobs:
 
       - name: Package archive (Windows .zip)
         if: matrix.archive == 'zip'
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $tag = "${{ needs.prepare.outputs.tag }}"
-          $name = "romcp-$tag-${{ matrix.target }}"
+          $name = "romcp-${env:RELEASE_TAG}-${{ matrix.target }}"
           $stage = Join-Path "dist" $name
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\romcp.exe" (Join-Path $stage "romcp.exe")
