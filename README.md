@@ -351,9 +351,11 @@ socat STDIO UNIX-CONNECT:/tmp/romcp.sock
 | `docs_search` | Search official Creator Docs (guides, Engine API, Open Cloud API, DevForum, videos) via Roblox's live search API with automatic fallback. | `query` *(required)*, `content_type` (`LuaApi`, `Article`, `CloudApi`, `DevForum`, `Video`, `CreatorHub`), `sub_type`, `limit` (default `10`, max `100`), `is_fuzzy_match`, `include_deprecated` |
 | `docs_get_page` | Fetch any Creator Docs page as clean Markdown (direct `.md` endpoint with HTML-to-Markdown fallback), including frontmatter, heading outline, section extraction, and pagination. | `path_or_url` *(required)*, `section`, `offset`, `max_chars` (default `24000`), `force_refresh` |
 | `docs_list_index` | Browse, filter, and paginate official Creator Docs indexes (`llms.txt` and `deprecated.md`). | `kind` (`all`, `engine`, `cloud`, `deprecated`; default `all`), `category`, `query`, `offset`, `limit` (default `50`, max `500`), `force_refresh` |
-| `docs_latest_features` | Fetch and filter Roblox's live `latest-features.json` feed of recently released and beta features, modern APIs, and migration guidance. | `status` (e.g. `Released`, `Beta`), `area` (e.g. `Physics`, `UI`, `Scripting`, `Audio`), `query`, `force_refresh` |
+| `docs_latest_features` | Fetch and filter the Creator Docs [best practices feed](https://create.roblox.com/docs/best-practices.json) for selected modern APIs, beta features, and migration guidance. | `status` (e.g. `stable` or `beta`), `area` (e.g. `networking` or `audio`), `query`, `force_refresh` |
 | `docs_get_navigation` | Fetch the live Creator Docs navigation tree (`menuData`, `navigationContent`, and `breadcrumbs`) via Next.js `_next/data`. | `section_path` (default `scripting/events/remote`), `force_refresh` |
 | `docs_get_structured` | Fetch raw structured Next.js `pageProps.data` JSON for a Creator Docs page (including full `apiReference` objects for Engine API pages). | `path_or_url` *(required)*, `force_refresh` |
+
+The `docs_latest_features` status filter matches values from the feed case-insensitively. Use `stable`, not `Released`, for stable entries.
 
 ### Roblox API Reference Tools (7)
 
@@ -381,7 +383,7 @@ When a Creator Docs page has repeated headings, use the anchor returned in its o
 | `roblox://docs/reference/engine/llms.txt` | `text/markdown` | Official Creator Docs Engine API `llms.txt` index (classes, enums, datatypes, libraries). |
 | `roblox://docs/cloud/llms.txt` | `text/markdown` | Official Creator Docs Open Cloud `llms.txt` index. |
 | `roblox://docs/reference/engine/deprecated.md` | `text/markdown` | Official table of deprecated Engine APIs and recommended replacements. |
-| `roblox://docs/latest-features.json` | `application/json` | Live JSON feed of recent Roblox Engine and platform features with APIs and guidance. |
+| `roblox://docs/latest-features.json` | `application/json` | Raw Creator Docs best practices JSON. The resource URI retains its original name for existing clients. |
 | `roblox://ref/stats` | `application/json` | Live counts and vocabularies from `robloxapi.github.io/ref/search.db`. |
 
 ### Resource Templates (4)
@@ -418,6 +420,6 @@ To also check current upstream content across tools, resources, and transports, 
 cargo test --locked --test integration_live --test transports_live -- --ignored
 ```
 
-If the `docs_latest_features` tool or `roblox://docs/latest-features.json` returns HTTP 404, the upstream JSON feed is unavailable. For current human-readable changes, see [Roblox Creator Hub updates](https://create.roblox.com/docs/updates); that page is not a drop-in replacement for the JSON feed.
+The live tests exercise both `docs_latest_features` and `roblox://docs/latest-features.json` against the Creator Docs best practices feed. Older builds may still request the former upstream `/docs/latest-features.json` URL and receive HTTP 404. The MCP tool name and resource URI are unchanged. For release history rather than curated guidance, see the [Creator Docs release notes index](https://create.roblox.com/docs/release-notes/llms.txt).
 
 The live suite needs HTTPS access to Roblox's documentation/search endpoints and the community API Reference. A site outage or changed upstream data can fail that suite independently of local MCP behavior. CI runs the default checks on Linux, macOS, and Windows, and the live suite separately on Ubuntu.

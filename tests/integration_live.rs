@@ -351,6 +351,23 @@ fn first_resource_content(read_res: &Value) -> &Value {
     &contents[0]
 }
 
+fn populated_feature_entries<'a>(feed: &'a Value, context: &str) -> &'a [Value] {
+    let features = feed["features"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{context} features must be an array: {feed}"));
+    assert!(
+        features.iter().any(|feature| {
+            ["id", "name", "summary"].into_iter().all(|field| {
+                feature[field]
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
+        }),
+        "{context} must contain a feature with an id, name, and summary: {feed}"
+    );
+    features
+}
+
 // =============================================================================
 // 1. Handshake & Catalog
 // =============================================================================
@@ -668,15 +685,26 @@ async fn live_creator_docs_tools() {
 
     // docs_latest_features
     let features = client.call_tool("docs_latest_features", json!({})).await;
+    let entries = populated_feature_entries(&features, "docs_latest_features");
     assert!(
-        features["total_features"].as_u64().unwrap_or(0) > 0,
-        "docs_latest_features total_features should be > 0"
+        features["schema_version"].as_u64().is_some_and(|v| v > 0),
+        "docs_latest_features should expose the upstream schema version"
     );
     assert!(
-        features["features"]
-            .as_array()
-            .is_some_and(|f| !f.is_empty()),
-        "docs_latest_features features array should be non-empty"
+        features["updated_at"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "docs_latest_features should expose the upstream update date"
+    );
+    assert_eq!(
+        features["total_features"].as_u64(),
+        Some(entries.len() as u64),
+        "unfiltered output should include the complete feature list"
+    );
+    assert_eq!(
+        features["matched_features"].as_u64(),
+        features["total_features"].as_u64(),
+        "unfiltered output should match every feature"
     );
     assert!(
         features["areas"].as_array().is_some_and(|a| !a.is_empty()),
@@ -1330,11 +1358,16 @@ async fn live_resources_read() {
     )
     .expect("latest-features.json text must be valid JSON");
     assert!(
-        latest_json["features"]
-            .as_array()
-            .is_some_and(|f| !f.is_empty()),
-        "latest-features.json should contain non-empty features array"
+        latest_json["schemaVersion"].as_u64().is_some_and(|v| v > 0),
+        "latest-features.json should preserve the raw schemaVersion"
     );
+    assert!(
+        latest_json["updatedAt"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "latest-features.json should preserve the raw updatedAt"
+    );
+    populated_feature_entries(&latest_json, "latest-features.json");
 
     // Template resource: roblox://docs/cloud
     let docs_cloud_res = client.read_resource("roblox://docs/cloud").await;

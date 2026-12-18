@@ -35,7 +35,8 @@ pub const LATEST_FEATURES_TTL: Duration = Duration::from_secs(30 * 60);
 pub const NEXT_DATA_TTL: Duration = Duration::from_secs(10 * 60);
 pub const SEARCH_FALLBACK_TTL: Duration = Duration::from_secs(2 * 60);
 
-pub const LATEST_FEATURES_URL: &str = "https://create.roblox.com/docs/latest-features.json";
+// Keep the legacy MCP names while requesting the JSON feed listed by Creator Docs.
+pub const LATEST_FEATURES_URL: &str = "https://create.roblox.com/docs/best-practices.json";
 pub const DOCS_SEARCH_FALLBACK_URL: &str = "https://create.roblox.com/docs/api/search";
 pub const DEFAULT_NAVIGATION_PATH: &str = "scripting/events/remote";
 
@@ -331,7 +332,7 @@ pub struct DocsIndexOutput {
     pub entries: Vec<DocsIndexEntry>,
 }
 
-/// An individual feature entry from `https://create.roblox.com/docs/latest-features.json`.
+/// An individual feature entry from the Creator Docs best-practices JSON feed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LatestFeature {
@@ -809,7 +810,7 @@ impl CreatorDocsClient {
         })
     }
 
-    /// Returns the raw JSON of `https://create.roblox.com/docs/latest-features.json`,
+    /// Returns the raw JSON of `https://create.roblox.com/docs/best-practices.json`,
     /// suitable for exposing as an MCP resource.
     pub async fn get_raw_latest_features(&self, force_refresh: bool) -> AppResult<String> {
         let resp = self
@@ -819,7 +820,7 @@ impl CreatorDocsClient {
         Ok(resp.text())
     }
 
-    /// Fetches and optionally filters Roblox's `latest-features.json` feed.
+    /// Fetches and optionally filters Roblox's `best-practices.json` feed.
     pub async fn latest_features(
         &self,
         params: LatestFeaturesParams,
@@ -1743,8 +1744,10 @@ mod tests {
         assert_eq!(filtered[0].title, "BasePart.Velocity");
     }
 
-    #[test]
-    fn parses_and_filters_latest_features_with_unknown_fields() {
+    #[tokio::test]
+    async fn reads_and_filters_the_best_practices_feed() {
+        let source = "https://create.roblox.com/docs/best-practices.json";
+        assert_eq!(LATEST_FEATURES_URL, source, "use the Creator Docs feed");
         let raw = r#"{
             "schemaVersion": 1,
             "updatedAt": "2026-11-23",
@@ -1761,7 +1764,7 @@ mod tests {
                     "replaces": ["FieldOfView of 1"],
                     "guidance": "Enable beta feature",
                     "docsUrl": "https://create.roblox.com/docs/reference/engine/classes/Camera.md",
-                    "unknownExtra": 123
+                    "announcementUrl": "https://devforum.roblox.com/"
                 },
                 {
                     "id": "textchatservice",
@@ -1773,18 +1776,80 @@ mod tests {
                 }
             ]
         }"#;
-        let parsed: RawLatestFeaturesResponse = serde_json::from_str(raw).unwrap();
-        assert_eq!(parsed.schema_version, 1);
-        assert_eq!(parsed.features.len(), 2);
+        let http = LiveHttpClient::new().unwrap();
+        http.seed_text(source, "application/json", raw).await;
+        let docs = CreatorDocsClient::new(http);
 
-        let only_beta = filter_latest_features(
-            parsed.features.clone(),
-            Some("BETA"),
-            Some("cam"),
-            Some("ProjectionType"),
-        );
-        assert_eq!(only_beta.len(), 1);
-        assert_eq!(only_beta[0].id, "orthographic-camera");
+        // The resource keeps the original JSON, including unknown fields and casing.
+        assert_eq!(docs.get_raw_latest_features(false).await.unwrap(), raw);
+
+        let all = docs
+            .latest_features(LatestFeaturesParams::default())
+            .await
+            .unwrap();
+        assert_eq!(all.schema_version, 1);
+        assert_eq!(all.updated_at, "2026-11-23");
+        assert_eq!(all.total_features, 2);
+        assert_eq!(all.matched_features, 2);
+
+        let only_beta = docs
+            .latest_features(LatestFeaturesParams {
+                status: Some(" BETA ".into()),
+                area: Some("CAM".into()),
+                query: Some("ProjectionType Enable".into()),
+                ..LatestFeaturesParams::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(only_beta.total_features, 2);
+        assert_eq!(only_beta.matched_features, 1);
+        assert_eq!(only_beta.areas, ["camera", "chat"]);
+        assert_eq!(only_beta.statuses, ["beta", "stable"]);
+        let [feature] = only_beta.features.as_slice() else {
+            panic!("expected exactly one matched feature");
+        };
+        assert_eq!(feature.id, "orthographic-camera");
+
+        let wire = serde_json::to_value(only_beta).unwrap();
+        assert_eq!(wire["schema_version"], 1);
+        assert_eq!(wire["features"][0]["releasedAt"], "2026-10-30");
+        assert!(wire["features"][0].get("announcementUrl").is_none());
+
+        for params in [
+            LatestFeaturesParams {
+                status: Some("bet".into()),
+                ..LatestFeaturesParams::default()
+            },
+            LatestFeaturesParams {
+                area: Some("networking".into()),
+                ..LatestFeaturesParams::default()
+            },
+            LatestFeaturesParams {
+                query: Some("ProjectionType absent-token".into()),
+                ..LatestFeaturesParams::default()
+            },
+        ] {
+            let no_match = docs.latest_features(params).await.unwrap();
+            assert_eq!(no_match.total_features, 2);
+            assert_eq!(no_match.matched_features, 0);
+            assert!(no_match.features.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_feature_feed_is_a_parse_error_not_an_empty_result() {
+        let http = LiveHttpClient::new().unwrap();
+        http.seed_text(LATEST_FEATURES_URL, "text/html", "<html>Not JSON</html>")
+            .await;
+        let docs = CreatorDocsClient::new(http);
+        let error = docs
+            .latest_features(LatestFeaturesParams::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            AppError::Parse { context, .. } if context == LATEST_FEATURES_URL
+        ));
     }
 
     #[test]

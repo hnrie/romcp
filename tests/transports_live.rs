@@ -561,6 +561,22 @@ async fn streamable_http_stateful_live() {
 // 2. Streamable HTTP (Stateless + JSON Response)
 // =============================================================================
 
+fn assert_stateless_json_headers(headers: &reqwest::header::HeaderMap) {
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert_eq!(
+        content_type.split(';').next().map(str::trim),
+        Some("application/json"),
+        "unexpected stateless Content-Type: {content_type}"
+    );
+    assert!(
+        !headers.contains_key("Mcp-Session-Id"),
+        "stateless responses must not assign an MCP session ID"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires live Roblox documentation services"]
 async fn streamable_http_stateless_json_live() {
@@ -585,14 +601,7 @@ async fn streamable_http_stateless_json_live() {
         .expect("POST /mcp stateless initialize");
     let (status, headers, init_json) = parse_streamable_http_response(init_resp).await;
     assert_eq!(status, StatusCode::OK);
-    let ct_header = headers
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    assert!(
-        ct_header.contains("application/json"),
-        "expected application/json Content-Type, got: {ct_header}"
-    );
+    assert_stateless_json_headers(&headers);
     let init_result = assert_jsonrpc_ok(&init_json, 1, "stateless initialize");
     assert_eq!(init_result["serverInfo"]["name"].as_str(), Some("romcp"));
 
@@ -607,19 +616,16 @@ async fn streamable_http_stateless_json_live() {
         .expect("POST /mcp stateless tools/list");
     let (status, headers, list_json) = parse_streamable_http_response(list_resp).await;
     assert_eq!(status, StatusCode::OK);
-    let ct_header = headers
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    assert!(
-        ct_header.contains("application/json"),
-        "expected application/json Content-Type, got: {ct_header}"
-    );
+    assert_stateless_json_headers(&headers);
     let list_result = assert_jsonrpc_ok(&list_json, 2, "stateless tools/list");
-    assert_eq!(
-        list_result["tools"].as_array().expect("tools array").len(),
-        15
-    );
+    let tools = list_result["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 15);
+    for expected_tool in ["docs_latest_features", "ref_get_class"] {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == expected_tool),
+            "stateless tool list missing {expected_tool}: {tools:?}"
+        );
+    }
 
     // tools/call docs_latest_features (no Mcp-Session-Id)
     let feat_resp = client
@@ -632,25 +638,25 @@ async fn streamable_http_stateless_json_live() {
         .expect("POST /mcp stateless docs_latest_features");
     let (status, headers, feat_json) = parse_streamable_http_response(feat_resp).await;
     assert_eq!(status, StatusCode::OK);
-    let ct_header = headers
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    assert!(
-        ct_header.contains("application/json"),
-        "expected application/json Content-Type, got: {ct_header}"
-    );
+    assert_stateless_json_headers(&headers);
     let features = extract_tool_json(&feat_json, 3, "docs_latest_features");
+    let entries = features["features"]
+        .as_array()
+        .expect("live Roblox features array");
     assert!(
-        features["total_features"].as_u64().unwrap_or(0) > 0,
-        "expected total_features > 0, got: {features}"
-    );
-    assert!(
-        features["features"]
-            .as_array()
-            .is_some_and(|arr| !arr.is_empty()),
+        !entries.is_empty(),
         "expected non-empty live Roblox features array: {features}"
     );
+    assert!(
+        entries.iter().all(|entry| {
+            entry["name"]
+                .as_str()
+                .is_some_and(|name| !name.trim().is_empty())
+        }),
+        "expected named entries from the Roblox features feed: {features}"
+    );
+    assert_eq!(features["total_features"], json!(entries.len()));
+    assert_eq!(features["matched_features"], json!(entries.len()));
 
     shutdown_server(ct, handle).await;
 }

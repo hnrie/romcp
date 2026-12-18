@@ -37,12 +37,12 @@ const RESOURCE_DOCS_MAX_CHARS: usize = 200_000;
 
 const SERVER_INSTRUCTIONS: &str = "\
 Live MCP server for Roblox development combining two sources:
-1. Official Roblox Creator Docs (https://create.roblox.com/docs) — guides, Luau tutorials, Open Cloud API docs, Engine API pages, latest features, and deprecation tables.
+1. Official Roblox Creator Docs (https://create.roblox.com/docs) — guides, Luau tutorials, Open Cloud API docs, Engine API pages, best practices, and deprecation tables.
 2. Community-maintained Roblox API Reference (https://robloxapi.github.io/ref) — complete structured Engine API database (/ref/search.db, 17,000+ classes, members, enums, types, security/thread-safety metadata, inheritance, and engine update changelogs).
 
 Tool selection guide:
 - Start with `roblox_lookup` for any symbol, class, member, enum, datatype, or Luau library (e.g. `Humanoid`, `BasePart.AssemblyLinearVelocity`, `TweenService:Create`, `Enum.Material`, `Vector3`, `task.spawn`). It queries both sources concurrently.
-- Use `docs_*` tools (`docs_search`, `docs_get_page`, `docs_list_index`, `docs_latest_features`, `docs_get_navigation`, `docs_get_structured`) for tutorials, guides, Open Cloud docs, latest features, and official Markdown/Next.js reference pages.
+- Use `docs_*` tools (`docs_search`, `docs_get_page`, `docs_list_index`, `docs_latest_features`, `docs_get_navigation`, `docs_get_structured`) for tutorials, guides, Open Cloud docs, feature guidance, and official Markdown/Next.js reference pages.
 - Use `ref_*` tools (`ref_search`, `ref_get_class`, `ref_get_enum`, `ref_get_type_usage`, `ref_get_hierarchy`, `ref_get_updates`, `ref_stats`) for exact API signatures, tags, security/thread-safety filters, inheritance trees, type cross-references, and API changelogs.
 - Use `roblox_fetch_url` to fetch any specific URL on `create.roblox.com/docs` or `robloxapi.github.io/ref`.";
 
@@ -194,7 +194,7 @@ pub struct DocsListIndexInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocsLatestFeaturesInput {
-    /// Optional exact case-insensitive status filter (e.g. `Released`, `Beta`).
+    /// Optional exact case-insensitive status filter (e.g. `stable`, `beta`).
     pub status: Option<String>,
     /// Optional case-insensitive substring filter on feature area (e.g. `Physics`, `UI`, `Scripting`, `Audio`).
     pub area: Option<String>,
@@ -1086,7 +1086,7 @@ impl RomcpServer {
 
     #[tool(
         name = "docs_latest_features",
-        description = "Fetch and filter Roblox's live `latest-features.json` feed of recently released and beta engine/platform features, modern APIs, and migration guidance.",
+        description = "Fetch and filter the live Roblox Creator Docs `best-practices.json` feed for engine and platform features, modern APIs, and migration guidance.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1498,7 +1498,7 @@ fn static_resources() -> Vec<Resource> {
             "Creator Docs Latest Features JSON",
         )
         .with_description(
-            "Live JSON feed of recent Roblox Engine and platform features with APIs and guidance.",
+            "Live Roblox Creator Docs best-practices JSON with feature guidance, served at this legacy resource URI.",
         )
         .with_mime_type("application/json"),
         Resource::new("roblox://ref/stats", "Roblox API Reference Statistics")
