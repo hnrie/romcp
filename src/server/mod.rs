@@ -953,12 +953,9 @@ impl RomcpServer {
                 }
             }
             AllowedSource::RobloxApiRef => {
-                if force_refresh && url.path().ends_with("/search.db") {
-                    let _ = self.refdb.get_db(true).await?;
-                }
                 let res = self
                     .refdb
-                    .fetch_url(&url, raw_html, offset, max_chars)
+                    .fetch_url_with_refresh(&url, raw_html, offset, max_chars, force_refresh)
                     .await?;
                 RobloxFetchUrlOutput {
                     source: "roblox_api_ref".to_string(),
