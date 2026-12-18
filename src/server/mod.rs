@@ -100,6 +100,8 @@ pub struct RobloxLookupOutput {
     pub query: String,
     /// Most specific confirmed target, or `search` for fallback results. A class or enum
     /// result for a qualified query identifies the parent only; see `notes` for details.
+    /// Class members and enum items require an exact reference metadata match.
+    /// Datatype and library member results identify matching Creator Docs sections.
     pub resolved_as: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ref_class: Option<RefClassDetail>,
@@ -474,6 +476,32 @@ fn select_class_member(
     direct || !detail.inherited.is_empty()
 }
 
+fn enum_resolution(
+    detail: Option<&RefEnumDetail>,
+    enum_name: &str,
+    item: Option<&str>,
+    notes: &mut Vec<String>,
+) -> &'static str {
+    let Some(wanted) = item else { return "enum" };
+    if let Some(found) = detail.and_then(|detail| {
+        detail
+            .items
+            .iter()
+            .find(|it| it.item.name.eq_ignore_ascii_case(wanted))
+    }) {
+        notes.push(format!(
+            "Matched Enum.{enum_name}.{} = {}",
+            found.item.name, found.item.value
+        ));
+        "enum_item"
+    } else {
+        notes.push(format!(
+            "Resolved enum '{enum_name}', but could not confirm item '{wanted}' in reference metadata."
+        ));
+        "enum"
+    }
+}
+
 // get_page returns the full parent page when a section is absent. Content
 // from that fallback is useful context, but is not evidence of a member.
 fn matched_docs_section(page: &DocsPageOutput) -> bool {
@@ -594,9 +622,8 @@ impl RomcpServer {
                         }
                     };
 
-                    let resolved_as = if ref_matched
-                        || docs_page.as_ref().is_some_and(matched_docs_section)
-                    {
+                    // A generic docs heading such as "Summary" isn't an API member.
+                    let resolved_as = if ref_matched {
                         "class_member"
                     } else {
                         notes.push(format!(
@@ -1349,30 +1376,8 @@ impl RomcpServer {
             self.docs.get_page(docs_params),
         );
 
-        let mut ref_item_matched = false;
         let ref_enum = match ref_res {
-            Ok(detail) => {
-                if let Some(wanted_item) = item_name {
-                    match detail
-                        .items
-                        .iter()
-                        .find(|it| it.item.name.eq_ignore_ascii_case(wanted_item))
-                    {
-                        Some(found) => {
-                            ref_item_matched = true;
-                            notes.push(format!(
-                                "Matched Enum.{}.{} = {}",
-                                detail.r#enum.name, found.item.name, found.item.value
-                            ));
-                        }
-                        None => notes.push(format!(
-                            "Enum item '{wanted_item}' was not found in the reference metadata for Enum.{}.",
-                            detail.r#enum.name
-                        )),
-                    }
-                }
-                Some(detail)
-            }
+            Ok(detail) => Some(detail),
             Err(err) => {
                 notes.push(format!("refdb enum lookup failed: {err}"));
                 None
@@ -1402,18 +1407,7 @@ impl RomcpServer {
             };
         }
 
-        let resolved_as = match item_name {
-            Some(_) if ref_item_matched || docs_page.as_ref().is_some_and(matched_docs_section) => {
-                "enum_item"
-            }
-            Some(item) => {
-                notes.push(format!(
-                    "Resolved enum '{enum_name}', but could not confirm item '{item}'."
-                ));
-                "enum"
-            }
-            None => "enum",
-        };
+        let resolved_as = enum_resolution(ref_enum.as_ref(), &enum_name, item_name, &mut notes);
 
         RobloxLookupOutput {
             query: original_query.to_string(),
@@ -1803,6 +1797,35 @@ mod tests {
                 callbacks: vec![],
             }],
             html_docs: None,
+        }
+    }
+
+    #[test]
+    fn enum_lookup_only_confirms_items_from_metadata() {
+        let detail: RefEnumDetail = serde_json::from_value(serde_json::json!({
+            "enum": { "name": "Material", "removed": false, "tags": [],
+                "item_count": 1, "ref_url": "", "docs_url": "" },
+            "items": [{ "enum_name": "Material", "name": "Plastic", "value": 256,
+                "removed": false, "tags": [], "legacy_names": [], "ref_url": "" }]
+        }))
+        .unwrap();
+        let mut notes = Vec::new();
+        assert_eq!(
+            enum_resolution(Some(&detail), "Material", Some("plastic"), &mut notes),
+            "enum_item"
+        );
+        assert!(notes[0].contains("Enum.Material.Plastic = 256"));
+        for (metadata, item) in [
+            (Some(&detail), Some("Summary")),
+            (None, Some("Plastic")),
+            (Some(&detail), Some("Plast")),
+        ] {
+            notes.clear();
+            assert_eq!(
+                enum_resolution(metadata, "Material", item, &mut notes),
+                "enum"
+            );
+            assert!(notes[0].contains("could not confirm"));
         }
     }
 
